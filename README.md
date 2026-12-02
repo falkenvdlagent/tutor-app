@@ -32,10 +32,10 @@ messages are in English.
   `leaveChoiceDays` (30 by default).
 - A wrong `X-Hub-Signature-256` is rejected before anything is processed, and
   every incoming message is stored before it is processed. A delivery that
-  fails is retried when Meta sends it again, from the stored message; a
-  delivery that finished is never answered twice. Questions are sent before
-  the conversation step is saved, so a failed send leaves the parent on the
-  question they can answer again.
+  fails is handled again when Meta sends the message again; the stored row is
+  the chat log, not the payload. A delivery that finished is never answered
+  twice. Questions are sent before the conversation step is saved, so a failed
+  send leaves the parent on the question they can answer again.
 - Logs carry no message text and no full phone numbers.
 - All WhatsApp sending sits behind `src/whatsapp/sender.ts`; the Cloud API
   implementation is one module.
@@ -94,8 +94,9 @@ name, school year, subject and preferred times, for example
 PostgreSQL in production, via `DATABASE_URL`. The schema is created at start-up
 from `src/db/migrations.ts`. Tables: `parent`, `student`, `enquiry`,
 `consent_event`, `conversation_state`, `message_log`, `teacher_notification`
-and `processed_message` (delivery ids only, so a re-delivered webhook stays
-ignored even after a family's rows are deleted).
+and `processed_message` (a hash of each message id and when it finished, so a
+re-delivered webhook stays ignored even after a family's rows are deleted,
+and the table keeps no phone number).
 
 The student table deliberately has only first name, school year and subjects.
 There is no column for a surname, school, health or learning notes, and no

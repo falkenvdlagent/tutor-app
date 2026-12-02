@@ -157,6 +157,11 @@ describe("enrolment", () => {
     expect(await countRows(harness.db, "enquiry")).toBe(1);
     expect(await countRows(harness.db, "consent_event")).toBe(1);
     expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.consentGiven);
+
+    const summaries = harness.sender
+      .sentTo(TEACHER_ONE)
+      .filter((message) => message.text?.includes("Nueva consulta"));
+    expect(summaries).toHaveLength(1);
   });
 
   it("repeats the current question when the parent sends a button instead of an answer", async () => {

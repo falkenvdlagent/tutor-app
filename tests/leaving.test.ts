@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   OTHER_PARENT_PHONE,
@@ -131,6 +132,34 @@ describe("leaving a family", () => {
       [OTHER_PARENT_PHONE],
     );
     expect(Number(otherMessages.rows[0]?.count)).toBeGreaterThan(0);
+  });
+
+  it("does not recreate an erased family when an earlier failed message is redelivered", async () => {
+    harness = await createHarness();
+    const staleId = "wamid.stale-before-erasure";
+
+    // The parent's first message arrives while sending is broken, so its
+    // delivery stays unfinished and Meta will send it again later.
+    harness.sender.failNextSend = true;
+    expect(await harness.deliver({ from: PARENT_PHONE, body: "hola", id: staleId })).toBe(500);
+    expect(await countRows(harness.db, "parent")).toBe(1);
+
+    await chooseLeave(harness, PARENT_PHONE, buttonIds.leaveDelete);
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.familyDeleted);
+    const sendsBefore = harness.sender.sentTo(PARENT_PHONE).length;
+
+    // Meta's late redelivery must be treated as already handled.
+    expect(await harness.deliver({ from: PARENT_PHONE, body: "hola", id: staleId })).toBe(200);
+    expect(await countRows(harness.db, "parent")).toBe(0);
+    expect(await countRows(harness.db, "message_log")).toBe(0);
+    expect(harness.sender.sentTo(PARENT_PHONE)).toHaveLength(sendsBefore);
+
+    const key = createHash("sha256").update(staleId).digest("hex");
+    const settled = await harness.db.query<{ processed_at: Date | null }>(
+      "select processed_at from processed_message where message_key = $1",
+      [key],
+    );
+    expect(settled.rows[0]?.processed_at).toBeTruthy();
   });
 
   it("deletes an archived family when the parent asks for BORRAR", async () => {

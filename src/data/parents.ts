@@ -80,10 +80,29 @@ export async function markArchived(db: Database, parentId: string): Promise<void
  * Removes a family in one statement: the parent delete cascades to students,
  * enquiries, consent records, conversation state and their messages, and the
  * leading delete covers messages logged before the parent row existed.
+ *
+ * Unfinished deliveries from before the deletion are marked finished in the
+ * same statement, so Meta's later redelivery of one of them cannot recreate
+ * the family after the parent was told nothing is stored.
  */
 export async function deleteFamily(db: Database, parentId: string): Promise<{ removed: boolean; phone: string | null }> {
   const result = await db.query<{ phone: string | null; removed: number }>(
     `with target as (select id, phone from parent where id = $1),
+          inbound as (
+            select whatsapp_message_id from message_log
+             where contact_phone = (select phone from target)
+               and direction = 'in'
+               and whatsapp_message_id is not null
+          ),
+          settled as (
+            update processed_message
+               set processed_at = now()
+             where processed_at is null
+               and message_key in (
+                 select encode(sha256(convert_to(whatsapp_message_id, 'UTF8')), 'hex') from inbound
+               )
+            returning 1
+          ),
           dropped_messages as (
             delete from message_log
              where contact_phone = (select phone from target)

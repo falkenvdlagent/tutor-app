@@ -34,10 +34,11 @@ never stored.
 
 Meta retries a webhook delivery for up to 7 days. The assistant claims each
 delivery, stores the message, and only marks it finished after the handler
-succeeds. If a send fails, the next delivery of the same message resumes from
-the stored message instead of dropping it. A deleted family's confirmation is
-sent after the delivery is marked finished, so a failed confirmation can never
-recreate the family that asked to be erased.
+succeeds. If a send fails, the next delivery of the same message is handled
+again instead of being dropped; the stored row is the chat log, not the
+payload. Deleting a family also marks its unfinished deliveries as finished in
+the same statement, so a late redelivery cannot recreate the family that asked
+to be erased.
 
 ## The teacher's daily loop
 
