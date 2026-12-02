@@ -57,9 +57,7 @@ export const es = {
 
   askPreferredTimes: "¿Qué días y horas os vienen mejor? Por ejemplo: martes por la tarde.",
 
-  privacyNotice(notice: string): string {
-    return `${notice}\n\n¿Aceptas que guarde estos datos para organizar las clases?`;
-  },
+  consentPrompt: "¿Aceptas que guarde estos datos para organizar las clases?",
 
   consentGiven: "Gracias. He guardado la inscripción y avisaré a la profesora. En breve se pondrá en contacto contigo.",
 

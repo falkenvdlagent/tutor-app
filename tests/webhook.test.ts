@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   APP_SECRET,
   PARENT_PHONE,
@@ -122,6 +124,22 @@ describe("webhook body handling", () => {
     expect(await countRows(harness.db, "processed_message")).toBe(0);
   });
 
+  it("does not spend the rate-limit budget on unsigned requests", async () => {
+    harness = await createHarness({}, { rateLimitPerMinute: 1 });
+    const payload = metaPayload({ from: PARENT_PHONE, body: "hola" });
+
+    const unsigned = await harness.app.inject({
+      method: "POST",
+      url: "/webhook",
+      payload: JSON.stringify(payload),
+      headers: { "content-type": "application/json" },
+    });
+    expect(unsigned.statusCode).toBe(403);
+
+    const signed = await harness.deliver({ from: PARENT_PHONE, body: "hola" });
+    expect(signed).toBe(200);
+  });
+
   it("refuses requests over the rate limit without processing them", async () => {
     harness = await createHarness({}, { rateLimitPerMinute: 1 });
 
@@ -131,6 +149,21 @@ describe("webhook body handling", () => {
     expect(first).toBe(200);
     expect(second).toBe(429);
     expect(await countRows(harness.db, "processed_message")).toBe(1);
+  });
+});
+
+describe("Meta payloads", () => {
+  it("serves a documented payload whose sender has no plus", async () => {
+    harness = await createHarness();
+    const fixture: unknown = JSON.parse(
+      readFileSync(fileURLToPath(new URL("./fixtures/meta-text-message.json", import.meta.url)), "utf8"),
+    );
+
+    expect(await harness.deliverPayload(fixture)).toBe(200);
+    expect(harness.sender.lastTo(PARENT_PHONE)?.kind).toBe("buttons");
+
+    const parents = await harness.db.query<{ phone: string }>("select phone from parent");
+    expect(parents.rows).toEqual([{ phone: PARENT_PHONE }]);
   });
 });
 

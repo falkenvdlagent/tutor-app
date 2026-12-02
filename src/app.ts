@@ -4,7 +4,7 @@ import type { Settings } from "./settings.js";
 import type { WhatsAppSender } from "./whatsapp/sender.js";
 import { verifySignature } from "./whatsapp/signature.js";
 import { parseInbound } from "./whatsapp/inbound.js";
-import { beginInbound } from "./data/messages.js";
+import { beginInbound, completeInbound } from "./data/messages.js";
 import { handleInbound, type EngineDeps, type SafeLogger } from "./conversation/engine.js";
 
 export interface WebhookCredentials {
@@ -107,11 +107,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   app.post("/webhook", async (request, reply) => {
-    if (!limiter.allow(request.ip, Date.now())) {
-      reply.code(429).send({ error: "too many requests" });
-      return;
-    }
-
     const rawBody = (request as typeof request & { rawBody?: Buffer }).rawBody ?? Buffer.alloc(0);
     const signature = request.headers["x-hub-signature-256"];
     const header = Array.isArray(signature) ? signature[0] : signature;
@@ -122,6 +117,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       return;
     }
 
+    // Counted after the signature check: the tunnel puts every request behind
+    // one address, so unsigned junk must not spend the budget real deliveries
+    // need.
+    if (!limiter.allow(request.ip, Date.now())) {
+      reply.code(429).send({ error: "too many requests" });
+      return;
+    }
+
     const events = parseInbound(request.body);
     for (const event of events) {
       if (!serves(event.from)) {
@@ -129,17 +132,22 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         continue;
       }
 
-      const firstDelivery = await beginInbound(options.db, {
+      const delivery = await beginInbound(options.db, {
         whatsappMessageId: event.whatsappMessageId,
         phone: event.from,
         kind: event.kind,
         text: event.text,
       });
-      if (!firstDelivery) {
-        logger.info({ event: "duplicate_delivery" }, "ignored a message delivered twice");
+      if (delivery === "duplicate") {
+        logger.info({ event: "duplicate_delivery" }, "ignored a message already answered");
         continue;
       }
+      if (delivery === "retry") {
+        logger.info({ event: "delivery_retried" }, "retrying a delivery that was not finished");
+      }
+
       await handleInbound(deps, event);
+      await completeInbound(options.db, event.whatsappMessageId);
     }
 
     reply.code(200).send({ received: events.length });

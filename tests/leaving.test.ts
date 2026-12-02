@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   OTHER_PARENT_PHONE,
   PARENT_PHONE,
+  TEACHER_ONE,
   countRows,
   createHarness,
   type Harness,
@@ -90,6 +91,9 @@ describe("leaving a family", () => {
 
   it("deletes every family row when the parent chooses Borrar todo", async () => {
     harness = await createHarness();
+    // A teacher inside the 24-hour window receives the summary, which is
+    // family data written to the chat log.
+    await harness.deliver({ from: TEACHER_ONE, body: "hola" });
     await enrolFamily(harness, PARENT_PHONE);
     await harness.deliver({ from: OTHER_PARENT_PHONE, body: "hola" });
 
@@ -107,6 +111,19 @@ describe("leaving a family", () => {
       [PARENT_PHONE],
     );
     expect(Number(messages.rows[0]?.count)).toBe(0);
+
+    // The summary sent to the teacher is gone too, and the delivery ledger
+    // keeps no message id that embeds the family's number.
+    const summaries = await harness.db.query<{ count: number | string }>(
+      "select count(*) as count from message_log where text like '%Lucas%'",
+    );
+    expect(Number(summaries.rows[0]?.count)).toBe(0);
+    const ledger = await harness.db.query<{ message_key: string }>("select message_key from processed_message");
+    expect(ledger.rows.length).toBeGreaterThan(0);
+    for (const row of ledger.rows) {
+      expect(row.message_key).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.message_key).not.toContain("34600555666");
+    }
 
     // The other parent's chat is untouched.
     const otherMessages = await harness.db.query<{ count: number | string }>(
@@ -151,9 +168,19 @@ describe("daily purge", () => {
       archived,
     ]);
 
+    await harness.db.query(
+      "insert into processed_message (message_key, received_at) values ($1, now() - interval '9 days')",
+      ["a".repeat(64)],
+    );
+
     const deleted = await purgeLeftFamilies({ db: harness.db, settings: harness.settings, logger: harness.logger });
 
     expect(deleted).toBe(1);
+    const ledger = await harness.db.query<{ count: number | string }>(
+      "select count(*) as count from processed_message where message_key = $1",
+      ["a".repeat(64)],
+    );
+    expect(Number(ledger.rows[0]?.count)).toBe(0);
     const remaining = await harness.db.query<{ phone: string }>("select phone from parent order by phone");
     expect(remaining.rows.map((row) => row.phone)).toEqual([recent, archived]);
     expect(await countRows(harness.db, "student")).toBe(2);
@@ -166,9 +193,7 @@ async function enrollThreeFamilies(
   second: string,
   third: string,
 ): Promise<void> {
-  const base = current.settings.allowedTestNumbers;
   current.settings.allowedTestNumbers.push(first, second, third);
-  current.settings.allowedTestNumbers.push(...base);
   for (const phone of [first, second, third]) {
     await enrolFamily(current, phone);
   }

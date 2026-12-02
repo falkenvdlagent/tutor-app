@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "../db/database.js";
 
 export interface InboundMessage {
@@ -15,27 +15,52 @@ export interface OutboundMessage {
   text: string | null;
 }
 
+/** Meta embeds the sender's number in a message id, so only its hash is kept. */
+export function deliveryKey(whatsappMessageId: string): string {
+  return createHash("sha256").update(whatsappMessageId).digest("hex");
+}
+
+export type DeliveryState = "new" | "retry" | "duplicate";
+
 /**
- * Records the delivery id first and the message itself second, before any
- * processing. Returns false for a delivery the assistant has already seen.
+ * Claims the delivery, stores the message and returns what to do with it, all
+ * before any processing. The claim and the stored message are one statement,
+ * so a crash cannot leave one without the other. A claimed delivery with no
+ * completion marker is a retry: Meta sends it again after our failure.
  */
-export async function beginInbound(db: Database, message: InboundMessage): Promise<boolean> {
-  const claimed = await db.query<{ whatsapp_message_id: string }>(
-    `insert into processed_message (whatsapp_message_id) values ($1)
-     on conflict (whatsapp_message_id) do nothing
-     returning whatsapp_message_id`,
-    [message.whatsappMessageId],
+export async function beginInbound(db: Database, message: InboundMessage): Promise<DeliveryState> {
+  const key = deliveryKey(message.whatsappMessageId);
+  const claimed = await db.query<{ claimed: number | string }>(
+    `with claim as (
+       insert into processed_message (message_key) values ($1)
+       on conflict (message_key) do nothing
+       returning message_key
+     ),
+     logged as (
+       insert into message_log (id, direction, contact_phone, whatsapp_message_id, kind, text)
+       select $2, 'in', $3, $4, $5, $6 from claim
+       returning id
+     )
+     select count(*) as claimed from claim`,
+    [key, randomUUID(), message.phone, message.whatsappMessageId, message.kind, message.text],
   );
-  if (claimed.rows.length === 0) {
-    return false;
+
+  if (Number(claimed.rows[0]?.claimed) === 1) {
+    return "new";
   }
 
-  await db.query(
-    `insert into message_log (id, direction, contact_phone, whatsapp_message_id, kind, text)
-     values ($1, 'in', $2, $3, $4, $5)`,
-    [randomUUID(), message.phone, message.whatsappMessageId, message.kind, message.text],
+  const existing = await db.query<{ processed_at: Date | null }>(
+    "select processed_at from processed_message where message_key = $1",
+    [key],
   );
-  return true;
+  return existing.rows[0]?.processed_at ? "duplicate" : "retry";
+}
+
+/** Marks a delivery finished, so its next delivery is ignored. */
+export async function completeInbound(db: Database, whatsappMessageId: string): Promise<void> {
+  await db.query("update processed_message set processed_at = now() where message_key = $1", [
+    deliveryKey(whatsappMessageId),
+  ]);
 }
 
 export async function recordOutbound(db: Database, message: OutboundMessage): Promise<void> {
@@ -54,4 +79,16 @@ export async function hadInboundSince(db: Database, phone: string, since: Date):
     [phone, since],
   );
   return result.rows.length > 0;
+}
+
+/**
+ * Drops delivery ids older than Meta's retry window. A delivery older than
+ * that is never retried, so forgetting it cannot produce a second reply.
+ */
+export async function pruneDeliveryLedger(db: Database, before: Date): Promise<number> {
+  const result = await db.query<{ message_key: string }>(
+    "delete from processed_message where received_at < $1 returning message_key",
+    [before],
+  );
+  return result.rows.length;
 }

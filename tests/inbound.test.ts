@@ -11,7 +11,7 @@ describe("inbound payloads", () => {
     expect(parseInbound(fixture("meta-text-message.json"))).toEqual([
       {
         whatsappMessageId: "wamid.HBgLMzQ2MDA1NTU2NjYVAgARGBI5",
-        from: "34600555666",
+        from: "+34600555666",
         timestamp: "1764670000",
         kind: "text",
         text: "Hola, ¿qué horarios tenéis?",
@@ -30,7 +30,7 @@ describe("inbound payloads", () => {
               value: {
                 messages: [
                   {
-                    from: "34600555666",
+                    from: "+34600555666",
                     id: "wamid.button.1",
                     timestamp: "1764670001",
                     type: "interactive",

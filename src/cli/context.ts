@@ -17,6 +17,9 @@ export interface CliContext {
 export async function openCliContext(): Promise<CliContext> {
   const env = readEnv();
   const settings = await loadSettings(env.SETTINGS_PATH);
+  if (!env.DATABASE_URL && settings.mode !== "test") {
+    throw new Error("DATABASE_URL is required when the assistant is live; the local PGlite store is only for test mode");
+  }
   const db = env.DATABASE_URL
     ? openPostgresDatabase(env.DATABASE_URL)
     : await (await import("../db/pglite.js")).openPgliteDatabase(env.PGLITE_DIR ?? "./.data/pglite");

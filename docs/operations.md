@@ -23,12 +23,21 @@ before milestone 2 is repeated at the end.
 cp .env.example .env
 # invented values are fine here; keep the app secret to sign your test calls
 npm install
-npm run dev
+npm run dev    # loads .env and, with DATABASE_URL empty in test mode, uses PGlite
 ```
 
 Set `mode` in `settings/assistant.es.json` to `test` and list the invented
 numbers in `allowedTestNumbers`. Numbers outside that list are ignored and
 never stored.
+
+## When a send fails
+
+Meta retries a webhook delivery for up to 7 days. The assistant claims each
+delivery, stores the message, and only marks it finished after the handler
+succeeds. If a send fails, the next delivery of the same message resumes from
+the stored message instead of dropping it. A deleted family's confirmation is
+sent after the delivery is marked finished, so a failed confirmation can never
+recreate the family that asked to be erased.
 
 ## The teacher's daily loop
 
@@ -38,6 +47,10 @@ never stored.
   message. Outside it, the assistant sends the approved utility template if
   `teacherTemplate` is set, otherwise it holds the summary until the teacher
   writes.
+- The template body has five single-line parameters: parent name, student first
+  name, school year, subject and preferred times. Approve a body such as
+  "Nueva consulta de {{1}} sobre {{2}} ({{3}}, {{4}}). Prefiere {{5}}." WhatsApp
+  rejects line breaks inside parameters, so the fields are flattened to spaces.
 - The teacher replies `LISTO` to mark the newest open enquiry handled.
 - The teacher edits hours, rates and the privacy notice in
   `settings/assistant.es.json` and restarts the assistant.
@@ -54,7 +67,8 @@ never stored.
   `leaveChoiceDays`. Silence is not a clear yes to keeping a child's data.
 
 Run the purge from the host scheduler as the account that runs the assistant.
-A systemd timer on the mini PC:
+It deletes families that left unanswered and prunes delivery ids older than
+Meta's 7-day retry window. A systemd timer on the mini PC:
 
 ```ini
 # /etc/systemd/system/tutoring-purge.service
@@ -64,8 +78,7 @@ Description=Delete families that left without answering
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/tutoring-assistant
-EnvironmentFile=/srv/tutoring-assistant/.env
-ExecStart=/usr/bin/npm run job:purge
+ExecStart=/usr/bin/docker compose run --rm app node dist/cli/purge-left-families.js
 ```
 
 ```ini

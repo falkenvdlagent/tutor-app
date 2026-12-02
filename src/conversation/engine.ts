@@ -30,7 +30,7 @@ import {
   recordArchiveConsent,
   recordConsentRefused,
 } from "../data/enquiries.js";
-import { hadInboundSince, recordOutbound } from "../data/messages.js";
+import { completeInbound, deliveryKey, hadInboundSince, recordOutbound } from "../data/messages.js";
 import { createNotification } from "../data/notifications.js";
 import type { EnquirySummaryFields } from "../domain/types.js";
 
@@ -109,8 +109,8 @@ async function handleParent(deps: EngineDeps, event: InboundEvent): Promise<void
   }
 
   if (parent.status === "left" && conversation.state === "idle") {
-    await setConversation(db, parent.id, "awaiting_leave_choice", {});
     await reply(deps, parent, "buttons", es.leavingQuestion(deps.settings.leaveChoiceDays), leaveButtons);
+    await setConversation(db, parent.id, "awaiting_leave_choice", {});
     return;
   }
 
@@ -126,13 +126,13 @@ async function handleParent(deps: EngineDeps, event: InboundEvent): Promise<void
   if (conversation.state === "awaiting_leave_choice") {
     if (event.buttonId === buttonIds.leaveArchive) {
       await markArchived(db, parent.id);
-      await recordArchiveConsent(db, parent.id, settings.privacyNoticeVersion);
-      await clearConversation(db, parent.id);
+      await recordArchiveConsent(db, parent.id, settings.privacyNoticeVersion, deliveryKey(event.whatsappMessageId));
       await reply(deps, parent, "text", es.archiveKept);
+      await clearConversation(db, parent.id);
       return;
     }
     if (event.buttonId === buttonIds.leaveDelete) {
-      const outcome = await deleteAndConfirm(deps, parent);
+      const outcome = await deleteAndConfirm(deps, parent, event.whatsappMessageId);
       if (!outcome) {
         await reply(deps, parent, "text", es.nothingToDelete);
       }
@@ -144,16 +144,21 @@ async function handleParent(deps: EngineDeps, event: InboundEvent): Promise<void
 
   if (conversation.state === "awaiting_consent") {
     if (event.buttonId === buttonIds.consentYes) {
-      await completeEnrolment(deps, parent, conversation);
+      await completeEnrolment(deps, parent, conversation, event.whatsappMessageId);
       return;
     }
     if (event.buttonId === buttonIds.consentNo) {
-      await recordConsentRefused(db, parent.id, settings.privacyNoticeVersion);
-      await clearConversation(db, parent.id);
+      await recordConsentRefused(
+        db,
+        parent.id,
+        settings.privacyNoticeVersion,
+        deliveryKey(event.whatsappMessageId),
+      );
       await reply(deps, parent, "text", es.consentRefused);
+      await clearConversation(db, parent.id);
       return;
     }
-    await reply(deps, parent, "buttons", es.privacyNotice(settings.privacyNotice), consentButtons);
+    await reply(deps, parent, "buttons", es.consentPrompt, consentButtons);
     return;
   }
 
@@ -197,8 +202,8 @@ async function handleMenu(
     return;
   }
   if (event.buttonId === buttonIds.menuEnrol || text === "inscribir") {
-    await setConversation(deps.db, parent.id, "awaiting_parent_name", {});
     await reply(deps, parent, "text", es.askParentName);
+    await setConversation(deps.db, parent.id, "awaiting_parent_name", {});
     return;
   }
   if (event.kind === "unsupported") {
@@ -267,7 +272,7 @@ const steps: StepDefinition[] = [
     dataKey: "preferredTimes",
     question: es.askPreferredTimes,
     next: "awaiting_consent",
-    nextQuestion: (settings) => es.privacyNotice(settings.privacyNotice),
+    nextQuestion: () => es.consentPrompt,
   },
 ];
 
@@ -297,19 +302,22 @@ async function advanceEnrolment(
   }
 
   const data: EnrolmentDraft = { ...conversation.data, [step.dataKey]: answer };
-  await setConversation(deps.db, parent.id, step.next, data);
 
+  // Send first, then save the progress: a failed send leaves the parent on
+  // the question they can answer again when the delivery is retried.
   if (step.next === "awaiting_consent") {
-    await reply(deps, parent, "buttons", step.nextQuestion(deps.settings), consentButtons);
+    await sendConsentStep(deps, parent);
   } else {
     await reply(deps, parent, "text", step.nextQuestion(deps.settings));
   }
+  await setConversation(deps.db, parent.id, step.next, data);
 }
 
 async function completeEnrolment(
   deps: EngineDeps,
   parent: Parent,
   conversation: Conversation,
+  sourceMessageId: string,
 ): Promise<void> {
   const { db, settings, logger } = deps;
   const draft = conversation.data;
@@ -343,54 +351,98 @@ async function completeEnrolment(
     subject: required.subject,
     preferredTimes: required.preferredTimes,
     privacyNoticeVersion: settings.privacyNoticeVersion,
+    sourceMessageKey: deliveryKey(sourceMessageId),
   });
 
-  await clearConversation(db, parent.id);
+  await notifyTeachers(deps, parent.id, created.enquiryId, created.fields);
   await reply(deps, parent, "text", es.consentGiven);
-  await notifyTeachers(deps, created.enquiryId, created.fields);
+  await clearConversation(db, parent.id);
 }
 
+interface TeacherNotification {
+  phone: string;
+  notificationId: string;
+  status: "pending" | "sent";
+}
+
+/**
+ * Every teacher's pending row is written before any send, and each send is
+ * isolated: one failure leaves that summary held for the next time the
+ * teacher writes instead of losing it or blocking the others.
+ */
 async function notifyTeachers(
   deps: EngineDeps,
+  parentId: string,
   enquiryId: string,
   fields: EnquirySummaryFields,
 ): Promise<void> {
   const { db, settings, sender, logger } = deps;
+  const notifications: TeacherNotification[] = [];
+  for (const teacherPhone of settings.teacherPhones) {
+    const notification = await createNotification(db, teacherPhone, enquiryId);
+    notifications.push({ phone: teacherPhone, notificationId: notification.id, status: notification.status });
+  }
+
   const now = deps.now?.() ?? new Date();
   const windowStart = new Date(now.getTime() - TWENTY_FOUR_HOURS_MS);
-  const summary = es.teacherSummary(fields);
 
-  for (const teacherPhone of settings.teacherPhones) {
-    const withinWindow = await hadInboundSince(db, teacherPhone, windowStart);
-
-    if (withinWindow) {
-      await sender.sendText(teacherPhone, summary);
-      await recordOutbound(db, { phone: teacherPhone, parentId: null, kind: "text", text: summary });
-      const notification = await createNotification(db, teacherPhone, enquiryId);
-      await markNotificationSent(db, notification.id);
+  for (const notification of notifications) {
+    if (notification.status === "sent") {
+      // A replayed delivery must not send the same summary twice.
       continue;
     }
 
-    if (settings.teacherTemplate) {
-      await sender.sendTemplate(teacherPhone, settings.teacherTemplate.name, settings.teacherTemplate.language, [
-        summary,
-      ]);
-      await recordOutbound(db, {
-        phone: teacherPhone,
-        parentId: null,
-        kind: "template",
-        text: settings.teacherTemplate.name,
-      });
-      const notification = await createNotification(db, teacherPhone, enquiryId);
-      await markNotificationSent(db, notification.id);
-      continue;
-    }
+    try {
+      const withinWindow = await hadInboundSince(db, notification.phone, windowStart);
 
-    // Outside the 24-hour window with no approved template: hold the summary
-    // until the teacher writes, which opens the window again.
-    await createNotification(db, teacherPhone, enquiryId);
-    logger.info({ event: "teacher_summary_held" }, "holding a teacher summary until the teacher writes");
+      if (withinWindow) {
+        const summary = es.teacherSummary(fields);
+        await sender.sendText(notification.phone, summary);
+        await recordOutbound(db, { phone: notification.phone, parentId, kind: "text", text: summary });
+      } else if (settings.teacherTemplate) {
+        await sender.sendTemplate(
+          notification.phone,
+          settings.teacherTemplate.name,
+          settings.teacherTemplate.language,
+          templateParams(fields),
+        );
+        await recordOutbound(db, {
+          phone: notification.phone,
+          parentId,
+          kind: "template",
+          text: settings.teacherTemplate.name,
+        });
+      } else {
+        // Outside the 24-hour window with no approved template: hold the
+        // summary until the teacher writes, which opens the window again.
+        logger.info({ event: "teacher_summary_held" }, "holding a teacher summary until the teacher writes");
+        continue;
+      }
+
+      await markNotificationSent(db, notification.notificationId);
+    } catch (error) {
+      logger.warn({ event: "teacher_summary_send_failed" }, "teacher summary left pending after a failed send");
+    }
   }
+}
+
+/**
+ * WhatsApp rejects line breaks and tabs inside template parameters, so each
+ * field travels on its own line of the approved template.
+ */
+function templateParams(fields: EnquirySummaryFields): string[] {
+  return [
+    fields.parentName,
+    fields.studentName,
+    fields.schoolYear,
+    fields.subject,
+    fields.preferredTimes,
+  ].map((value) => value.replace(/\s+/g, " ").trim());
+}
+
+async function sendConsentStep(deps: EngineDeps, parent: Parent): Promise<void> {
+  await reply(deps, parent, "text", deps.settings.privacyNotice);
+  await reply(deps, parent, "buttons", es.consentPrompt, consentButtons);
 }
 
 async function handleTeacher(deps: EngineDeps, event: InboundEvent): Promise<void> {
@@ -401,7 +453,7 @@ async function handleTeacher(deps: EngineDeps, event: InboundEvent): Promise<voi
   for (const item of held) {
     const summary = es.teacherSummary(item.fields);
     await sender.sendText(phone, summary);
-    await recordOutbound(db, { phone, parentId: null, kind: "text", text: summary });
+    await recordOutbound(db, { phone, parentId: item.parentId, kind: "text", text: summary });
     await markNotificationSent(db, item.notificationId);
   }
 
@@ -426,16 +478,23 @@ async function handleTeacher(deps: EngineDeps, event: InboundEvent): Promise<voi
 }
 
 async function startLeaving(deps: EngineDeps, parent: Parent): Promise<void> {
+  await reply(deps, parent, "buttons", es.leavingQuestion(deps.settings.leaveChoiceDays), leaveButtons);
   await markLeft(deps.db, parent.id);
   await setConversation(deps.db, parent.id, "awaiting_leave_choice", {});
-  await reply(deps, parent, "buttons", es.leavingQuestion(deps.settings.leaveChoiceDays), leaveButtons);
 }
 
-async function deleteAndConfirm(deps: EngineDeps, parent: Parent): Promise<boolean> {
+async function deleteAndConfirm(
+  deps: EngineDeps,
+  parent: Parent,
+  sourceMessageId: string,
+): Promise<boolean> {
   const { removed } = await deleteFamily(deps.db, parent.id);
   if (!removed) {
     return false;
   }
+  // Mark the delivery finished before confirming: a replay after a failed
+  // confirmation must not recreate the family that just asked to be erased.
+  await completeInbound(deps.db, sourceMessageId);
   // The family's rows are gone, including its conversation state and messages,
   // so the confirmation is sent without a chat-log row for a family that no
   // longer exists.

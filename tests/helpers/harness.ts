@@ -45,11 +45,15 @@ export interface SentMessage {
 export class FakeSender implements WhatsAppSender {
   readonly sent: SentMessage[] = [];
   failNextSend = false;
+  readonly failFor = new Set<string>();
 
   private record(message: SentMessage): void {
     if (this.failNextSend) {
       this.failNextSend = false;
       throw new Error("stand-in sender failure");
+    }
+    if (this.failFor.has(message.to)) {
+      throw new Error("stand-in sender failure for this recipient");
     }
     this.sent.push(message);
   }
@@ -109,8 +113,10 @@ export interface MetaMessageInput {
 
 export function metaPayload(message: MetaMessageInput): Record<string, unknown> {
   const id = message.id ?? `wamid.${Math.random().toString(36).slice(2)}`;
+  // Meta sends the sender as digits without a plus.
+  const from = message.from.replace(/^\+/, "");
   const base = {
-    from: message.from,
+    from,
     id,
     timestamp: message.timestamp ?? "1764670000",
   };
@@ -141,7 +147,7 @@ export function metaPayload(message: MetaMessageInput): Record<string, unknown> 
             value: {
               messaging_product: "whatsapp",
               metadata: { display_phone_number: "34600000000", phone_number_id: "123456789" },
-              contacts: [{ profile: { name: "Contacto de prueba" }, wa_id: message.from.replace("+", "") }],
+              contacts: [{ profile: { name: "Contacto de prueba" }, wa_id: from }],
               messages: [messageObject],
             },
             field: "messages",

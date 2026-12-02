@@ -62,9 +62,11 @@ describe("enrolment", () => {
     expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.askPreferredTimes);
     await harness.deliver({ from: PARENT_PHONE, body: answers.preferredTimes });
 
-    const consent = harness.sender.lastTo(PARENT_PHONE);
-    expect(consent?.kind).toBe("buttons");
-    expect(consent?.text).toBe(es.privacyNotice(harness.settings.privacyNotice));
+    const consentMessages = harness.sender.sentTo(PARENT_PHONE).slice(-2);
+    expect(consentMessages[0]?.kind).toBe("text");
+    expect(consentMessages[0]?.text).toBe(harness.settings.privacyNotice);
+    expect(consentMessages[1]?.kind).toBe("buttons");
+    expect(consentMessages[1]?.text).toBe(es.consentPrompt);
 
     // Nothing about the student exists before consent.
     expect(await countRows(harness.db, "student")).toBe(0);
@@ -131,6 +133,30 @@ describe("enrolment", () => {
     // The conversation is over: the next message gets the menu, not a question.
     await harness.deliver({ from: PARENT_PHONE, body: "hola" });
     expect(harness.sender.lastTo(PARENT_PHONE)?.buttons).toHaveLength(3);
+  });
+
+  it("does not write a second family when a failed confirmation is delivered again", async () => {
+    harness = await createHarness();
+    await harness.deliver({ from: TEACHER_ONE, body: "hola" });
+    await startEnrolment(harness);
+    await answerAll(harness);
+
+    harness.sender.failFor.add(PARENT_PHONE);
+    const consent = {
+      from: PARENT_PHONE,
+      buttonId: buttonIds.consentYes,
+      buttonTitle: buttonLabels.consentYes,
+      id: "wamid.consent-replay",
+    };
+    expect(await harness.deliver(consent)).toBe(500);
+
+    harness.sender.failFor.delete(PARENT_PHONE);
+    expect(await harness.deliver(consent)).toBe(200);
+
+    expect(await countRows(harness.db, "student")).toBe(1);
+    expect(await countRows(harness.db, "enquiry")).toBe(1);
+    expect(await countRows(harness.db, "consent_event")).toBe(1);
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.consentGiven);
   });
 
   it("repeats the current question when the parent sends a button instead of an answer", async () => {
@@ -221,8 +247,42 @@ describe("teacher summaries", () => {
       expect(template?.kind).toBe("template");
       expect(template?.template?.name).toBe("nueva_consulta_profesor");
       expect(template?.template?.language).toBe("es_ES");
-      expect(template?.template?.params[0]).toContain(answers.studentName);
+      expect(template?.template?.params).toEqual([
+        answers.parentName,
+        answers.studentName,
+        answers.schoolYear,
+        answers.subject,
+        answers.preferredTimes,
+      ]);
+      for (const parameter of template?.template?.params ?? []) {
+        expect(parameter).not.toMatch(/[\r\n\t]/);
+      }
     }
+  });
+
+  it("holds a summary whose send failed and still tells the other teachers", async () => {
+    harness = await createHarness();
+    await harness.deliver({ from: TEACHER_ONE, body: "hola" });
+    await harness.deliver({ from: TEACHER_TWO, body: "hola" });
+    const sentBeforeEnrolment = harness.sender.sentTo(TEACHER_ONE).length;
+    harness.sender.failFor.add(TEACHER_ONE);
+
+    await startEnrolment(harness);
+    await answerAll(harness);
+    await harness.deliver({ from: PARENT_PHONE, buttonId: buttonIds.consentYes });
+
+    expect(harness.sender.lastTo(TEACHER_TWO)?.text).toContain("Nueva consulta");
+    expect(harness.sender.sentTo(TEACHER_ONE)).toHaveLength(sentBeforeEnrolment);
+
+    const pending = await harness.db.query<{ status: string }>(
+      "select status from teacher_notification where teacher_phone = $1",
+      [TEACHER_ONE],
+    );
+    expect(pending.rows).toEqual([{ status: "pending" }]);
+
+    harness.sender.failFor.delete(TEACHER_ONE);
+    await harness.deliver({ from: TEACHER_ONE, body: "buenas" });
+    expect(harness.sender.lastTo(TEACHER_ONE)?.text).toContain(answers.studentName);
   });
 
   it("marks the newest open enquiry handled when a teacher replies LISTO", async () => {

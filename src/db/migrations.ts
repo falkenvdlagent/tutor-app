@@ -51,8 +51,15 @@ export const migrations: readonly Migration[] = [
         preferred_times text not null,
         handled_at timestamptz,
         handled_by text,
+        -- The inbound message that created this enquiry, so a replayed
+        -- delivery cannot create a second student or enquiry.
+        source_message_key text,
         created_at timestamptz not null default now()
       );
+
+      create unique index if not exists enquiry_source_message_idx
+        on enquiry (source_message_key)
+        where source_message_key is not null;
 
       create index if not exists enquiry_status_idx on enquiry (status, created_at);
 
@@ -62,8 +69,13 @@ export const migrations: readonly Migration[] = [
         purpose text not null,
         granted boolean not null,
         wording_version text not null,
+        source_message_key text,
         created_at timestamptz not null default now()
       );
+
+      create unique index if not exists consent_source_message_idx
+        on consent_event (source_message_key)
+        where source_message_key is not null;
 
       create index if not exists consent_parent_idx on consent_event (parent_id);
 
@@ -105,11 +117,15 @@ export const migrations: readonly Migration[] = [
       create index if not exists teacher_notification_pending_idx
         on teacher_notification (teacher_phone, status);
 
-      -- Delivery ledger: message ids only, so a re-delivered webhook stays
-      -- ignored even after the family's own rows have been deleted.
+      -- Delivery ledger: a hash of the message id, so a re-delivered webhook
+      -- stays ignored even after the family's own rows have been deleted and
+      -- the id's embedded phone number is not kept.
       create table if not exists processed_message (
-        whatsapp_message_id text primary key,
-        received_at timestamptz not null default now()
+        message_key text primary key,
+        received_at timestamptz not null default now(),
+        -- Null until the handler finished; a claimed but unfinished delivery
+        -- is replayed when Meta sends it again.
+        processed_at timestamptz
       );
     `,
   },

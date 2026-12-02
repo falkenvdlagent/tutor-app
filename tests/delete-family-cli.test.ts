@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,13 @@ const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 let dataDir: string | undefined;
 
+beforeAll(() => {
+  execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"], {
+    cwd: repositoryRoot,
+    stdio: "ignore",
+  });
+});
+
 afterEach(async () => {
   if (dataDir) {
     await rm(dataDir, { recursive: true, force: true });
@@ -19,11 +26,30 @@ afterEach(async () => {
   }
 });
 
+function runPurgeScript(settingsPath: string): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", "purge-left-families.js")], {
+      cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        PGLITE_DIR: dataDir,
+        DATABASE_URL: "",
+        SETTINGS_PATH: settingsPath,
+      },
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on("close", (code) => resolvePromise({ code, stderr }));
+  });
+}
+
 function runDeleteScript(phone: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolvePromise) => {
     const child = spawn(
-      join(repositoryRoot, "node_modules", ".bin", "tsx"),
-      [join(repositoryRoot, "src", "cli", "delete-family.ts"), "--phone", phone],
+      process.execPath,
+      [join(repositoryRoot, "dist", "cli", "delete-family.js"), "--phone", phone],
       {
         cwd: repositoryRoot,
         env: {
@@ -97,5 +123,18 @@ describe("delete-family script", () => {
     const messages = await reopened.query<{ count: number | string }>("select count(*) as count from message_log");
     expect(Number(messages.rows[0]?.count)).toBe(1);
     await reopened.close();
+  });
+
+  it("refuses the local store in live mode instead of reporting a purge of nothing", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "tutoring-live-"));
+    const shipped = JSON.parse(
+      await readFile(join(repositoryRoot, "settings", "assistant.es.json"), "utf8"),
+    ) as Record<string, unknown>;
+    const settingsPath = join(dataDir, "live-settings.json");
+    await writeFile(settingsPath, JSON.stringify({ ...shipped, mode: "live" }));
+
+    const result = await runPurgeScript(settingsPath);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("DATABASE_URL is required");
   });
 });

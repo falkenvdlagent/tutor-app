@@ -60,6 +60,18 @@ describe("stored data", () => {
   });
 });
 
+describe("delivery ledger", () => {
+  it("keeps a hash of the message id, never the id or its phone number", async () => {
+    harness = await createHarness();
+    await harness.deliver({ from: PARENT_PHONE, body: "hola", id: "wamid.HBgLMzQ2MDA1NTU2NjYVAgARGBI5" });
+
+    const rows = await harness.db.query<{ message_key: string }>("select message_key from processed_message");
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0]?.message_key).toMatch(/^[0-9a-f]{64}$/);
+    expect(rows.rows[0]?.message_key).not.toContain("34600555666");
+  });
+});
+
 describe("logs", () => {
   it("carry no message text and no full phone number", async () => {
     harness = await createHarness();

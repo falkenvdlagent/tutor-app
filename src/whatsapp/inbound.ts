@@ -8,6 +8,16 @@ export interface InboundEvent {
   unsupportedType: string | null;
 }
 
+/**
+ * Meta delivers a sender as digits without a plus (wa_id "34600555666"),
+ * while the settings, the database and the sender all use E.164. Normalising
+ * here is the one place the two shapes meet.
+ */
+function normalisePhone(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  return digits.length > 0 ? `+${digits}` : value;
+}
+
 interface MetaMessage {
   from?: string;
   id?: string;
@@ -49,7 +59,7 @@ export function parseInbound(payload: unknown): InboundEvent[] {
         if (message.type === "interactive" && buttonReply?.id) {
           events.push({
             whatsappMessageId: message.id,
-            from: message.from,
+            from: normalisePhone(message.from),
             timestamp: message.timestamp ?? "",
             kind: "button",
             text: buttonReply.title ?? null,
@@ -62,7 +72,7 @@ export function parseInbound(payload: unknown): InboundEvent[] {
         if (message.type === "text" && typeof message.text?.body === "string") {
           events.push({
             whatsappMessageId: message.id,
-            from: message.from,
+            from: normalisePhone(message.from),
             timestamp: message.timestamp ?? "",
             kind: "text",
             text: message.text.body,
@@ -74,7 +84,7 @@ export function parseInbound(payload: unknown): InboundEvent[] {
 
         events.push({
           whatsappMessageId: message.id,
-          from: message.from,
+          from: normalisePhone(message.from),
           timestamp: message.timestamp ?? "",
           kind: "unsupported",
           text: null,

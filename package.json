@@ -5,18 +5,18 @@
   "description": "Spanish WhatsApp assistant for a private after-school tutoring business",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.9.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "dev": "tsx watch src/server.ts",
+    "dev": "node --watch --env-file-if-exists=.env --import tsx src/server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:migrate": "tsx src/cli/migrate.ts",
-    "family:delete": "tsx src/cli/delete-family.ts",
-    "job:purge": "tsx src/cli/purge-left-families.ts",
+    "db:migrate": "node dist/cli/migrate.js",
+    "family:delete": "node dist/cli/delete-family.js",
+    "job:purge": "node dist/cli/purge-left-families.js",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 import type { Database } from "../db/database.js";
 import type { Settings } from "../settings.js";
 import { deleteFamily, listLeftWithoutChoice } from "../data/parents.js";
+import { pruneDeliveryLedger } from "../data/messages.js";
 import type { SafeLogger } from "../conversation/engine.js";
 
 export interface PurgeDeps {
@@ -11,6 +12,9 @@ export interface PurgeDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Meta retries a failed webhook delivery for up to 7 days and no longer. */
+const RETRY_WINDOW_DAYS = 7;
 
 /**
  * Deletes every family that left and never answered. Silence is not a clear
@@ -27,6 +31,11 @@ export async function purgeLeftFamilies(deps: PurgeDeps): Promise<number> {
     if (result.removed) deleted += 1;
   }
 
-  deps.logger.info({ event: "left_families_purged", count: deleted }, "purged families that left without a choice");
+  const pruned = await pruneDeliveryLedger(deps.db, new Date(now.getTime() - RETRY_WINDOW_DAYS * DAY_MS));
+
+  deps.logger.info(
+    { event: "left_families_purged", count: deleted, ledgerPruned: pruned },
+    "purged families that left without a choice",
+  );
   return deleted;
 }

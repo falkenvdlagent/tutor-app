@@ -30,23 +30,28 @@ messages are in English.
   whether to keep a read-only copy (Guardar copia) or delete everything (Borrar
   todo). A daily job deletes families that left and never answered within
   `leaveChoiceDays` (30 by default).
-- A wrong `X-Hub-Signature-256` is rejected before anything is processed, a
-  repeated WhatsApp message id never produces a second reply, and every
-  incoming message is stored before it is processed.
+- A wrong `X-Hub-Signature-256` is rejected before anything is processed, and
+  every incoming message is stored before it is processed. A delivery that
+  fails is retried when Meta sends it again, from the stored message; a
+  delivery that finished is never answered twice. Questions are sent before
+  the conversation step is saved, so a failed send leaves the parent on the
+  question they can answer again.
 - Logs carry no message text and no full phone numbers.
 - All WhatsApp sending sits behind `src/whatsapp/sender.ts`; the Cloud API
   implementation is one module.
 
 ## Run it locally
 
-Node 22 and npm are enough; no database server and no Docker are needed for a
-first run, because the assistant falls back to PGlite (PostgreSQL compiled to
-WebAssembly) when `DATABASE_URL` is empty.
+Node 22.9 or later and npm are enough; no database server and no Docker are
+needed for a first run in test mode, because the assistant falls back to PGlite
+(PostgreSQL compiled to WebAssembly) when `DATABASE_URL` is empty. In live mode
+an empty `DATABASE_URL` stops start-up instead of writing family data to a
+local store.
 
 ```bash
 npm install
 cp .env.example .env          # fill in the four WHATSAPP_* values
-npm run dev
+npm run dev                   # loads .env, including test mode with PGlite
 ```
 
 Use invented values for a local check; the webhook only accepts messages with
@@ -75,12 +80,14 @@ allow-listed invented numbers. It is validated on start-up; an invalid file
 stops the assistant with a message naming the field.
 
 `mode` is `test` until go-live: every number outside `allowedTestNumbers` is
-ignored and never stored. In `live` mode every parent is served. The four
-teacher numbers are always served, in either mode.
+ignored and never stored. In `live` mode every parent is served. Teacher numbers
+are always served, in either mode.
 
 `teacherTemplate` is `null` until a Spanish utility template is approved on the
-Meta test account. Set it to `{"name": "...", "language": "es_ES"}` to use it;
-the whole summary is sent as the template's single body parameter.
+Meta test account. Set it to `{"name": "...", "language": "es_ES"}` to use it.
+The template body takes five single-line parameters: parent name, student first
+name, school year, subject and preferred times, for example
+"Nueva consulta de {{1}} sobre {{2}} ({{3}}, {{4}}). Prefiere {{5}}."
 
 ## Database
 
@@ -96,11 +103,17 @@ payment data.
 
 ## Operator commands
 
+Build first (`npm run build`), then run the compiled commands. Inside the
+container use `docker compose run --rm app node dist/cli/<command>.js`.
+
 ```bash
 npm run family:delete -- --phone +34600000000   # delete one family completely
-npm run job:purge                               # run the leaving-family purge now
+npm run job:purge                               # purge and prune the delivery ledger
 npm run db:migrate
 ```
+
+The purge command needs the production `DATABASE_URL`; with it empty it refuses
+to run outside test mode.
 
 ## Deployment
 
