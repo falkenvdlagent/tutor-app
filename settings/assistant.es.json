@@ -1,0 +1,16 @@
+{
+  "mode": "test",
+  "businessName": "Clases de Ana",
+  "hours": ["Lunes a jueves, 16:30–19:30", "Sábados, 10:00–13:00"],
+  "rates": [
+    { "label": "Primaria", "detail": "12 € por hora" },
+    { "label": "ESO", "detail": "15 € por hora" },
+    { "label": "Bachillerato", "detail": "18 € por hora" }
+  ],
+  "teacherPhones": ["+34600000001"],
+  "allowedTestNumbers": ["+34600000002"],
+  "leaveChoiceDays": 30,
+  "privacyNoticeVersion": "2026-12-02-borrador",
+  "privacyNotice": "Antes de guardar la inscripción, te explico qué datos guardo: tu nombre y tu teléfono, el nombre del alumno o la alumna, su curso y la asignatura, tus preferencias de horario y los mensajes de esta conversación. Los uso solo para organizar las clases y responderte. Se quedan en una base de datos en la Unión Europea mientras seáis clientes. Si os vais, podéis elegir entre guardar una copia o borrar todo. Podéis pedir ver, corregir o borrar los datos escribiendo a este número. Responsable: [nombre y contacto del responsable, pendiente de revisión].",
+  "teacherTemplate": null
+}

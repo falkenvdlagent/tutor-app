@@ -1,0 +1,175 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  OTHER_PARENT_PHONE,
+  PARENT_PHONE,
+  countRows,
+  createHarness,
+  type Harness,
+} from "./helpers/harness.js";
+import { enrolFamily } from "./helpers/family.js";
+import { es, buttonLabels } from "../src/i18n/es.js";
+import { buttonIds } from "../src/conversation/buttons.js";
+import { purgeLeftFamilies } from "../src/jobs/purge.js";
+
+let harness: Harness | undefined;
+
+afterEach(async () => {
+  await harness?.close();
+  harness = undefined;
+});
+
+async function chooseLeave(current: Harness, phone: string, buttonId: string): Promise<void> {
+  await current.deliver({ from: phone, body: "BAJA" });
+  await current.deliver({
+    from: phone,
+    buttonId,
+    buttonTitle: buttonId === buttonIds.leaveArchive ? buttonLabels.keepArchive : buttonLabels.deleteEverything,
+  });
+}
+
+describe("STOP", () => {
+  it("records the opt-out, confirms once and still answers a direct message", async () => {
+    harness = await createHarness();
+    await harness.deliver({ from: PARENT_PHONE, body: "STOP" });
+
+    const parents = await harness.db.query<{ opted_out_at: Date | null }>(
+      "select opted_out_at from parent where phone = $1",
+      [PARENT_PHONE],
+    );
+    expect(parents.rows[0]?.opted_out_at).toBeTruthy();
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.stopped);
+
+    await harness.deliver({ from: PARENT_PHONE, body: "¿cuánto cuesta?" });
+    expect(harness.sender.lastTo(PARENT_PHONE)?.kind).toBe("buttons");
+  });
+});
+
+describe("leaving a family", () => {
+  it("asks once after BAJA and stores the archive choice with its wording", async () => {
+    harness = await createHarness();
+    await enrolFamily(harness, PARENT_PHONE);
+
+    await harness.deliver({ from: PARENT_PHONE, body: "BAJA" });
+    const question = harness.sender.lastTo(PARENT_PHONE);
+    expect(question?.text).toBe(es.leavingQuestion(harness.settings.leaveChoiceDays));
+    expect(question?.buttons).toEqual([
+      { id: buttonIds.leaveArchive, title: buttonLabels.keepArchive },
+      { id: buttonIds.leaveDelete, title: buttonLabels.deleteEverything },
+    ]);
+
+    const left = await harness.db.query<{ status: string; left_at: Date | null }>(
+      "select status, left_at from parent where phone = $1",
+      [PARENT_PHONE],
+    );
+    expect(left.rows[0]?.status).toBe("left");
+    expect(left.rows[0]?.left_at).toBeTruthy();
+
+    await harness.deliver({ from: PARENT_PHONE, buttonId: buttonIds.leaveArchive });
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.archiveKept);
+
+    const archived = await harness.db.query<{ status: string; choice_at: Date | null }>(
+      "select status, choice_at from parent where phone = $1",
+      [PARENT_PHONE],
+    );
+    expect(archived.rows[0]?.status).toBe("archived");
+    expect(archived.rows[0]?.choice_at).toBeTruthy();
+
+    const consent = await harness.db.query<{ purpose: string; granted: boolean; wording_version: string }>(
+      "select purpose, granted, wording_version from consent_event where purpose = 'archive'",
+    );
+    expect(consent.rows).toEqual([
+      { purpose: "archive", granted: true, wording_version: harness.settings.privacyNoticeVersion },
+    ]);
+
+    // Read-only: the family cannot start a new enrolment, and deleting the
+    // archive stays available.
+    expect(await countRows(harness.db, "student")).toBe(1);
+    await harness.deliver({ from: PARENT_PHONE, body: "Inscribir" });
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.archivedNotice);
+  });
+
+  it("deletes every family row when the parent chooses Borrar todo", async () => {
+    harness = await createHarness();
+    await enrolFamily(harness, PARENT_PHONE);
+    await harness.deliver({ from: OTHER_PARENT_PHONE, body: "hola" });
+
+    await chooseLeave(harness, PARENT_PHONE, buttonIds.leaveDelete);
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.familyDeleted);
+
+    for (const table of ["student", "enquiry", "consent_event", "conversation_state"]) {
+      expect(await countRows(harness.db, table)).toBe(0);
+    }
+    const parents = await harness.db.query<{ phone: string }>("select phone from parent");
+    expect(parents.rows.map((row) => row.phone)).toEqual([OTHER_PARENT_PHONE]);
+
+    const messages = await harness.db.query<{ count: number | string }>(
+      "select count(*) as count from message_log where contact_phone = $1",
+      [PARENT_PHONE],
+    );
+    expect(Number(messages.rows[0]?.count)).toBe(0);
+
+    // The other parent's chat is untouched.
+    const otherMessages = await harness.db.query<{ count: number | string }>(
+      "select count(*) as count from message_log where contact_phone = $1",
+      [OTHER_PARENT_PHONE],
+    );
+    expect(Number(otherMessages.rows[0]?.count)).toBeGreaterThan(0);
+  });
+
+  it("deletes an archived family when the parent asks for BORRAR", async () => {
+    harness = await createHarness();
+    await enrolFamily(harness, PARENT_PHONE);
+    await chooseLeave(harness, PARENT_PHONE, buttonIds.leaveArchive);
+
+    await harness.deliver({ from: PARENT_PHONE, body: "BORRAR" });
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.leavingQuestion(harness.settings.leaveChoiceDays));
+    await harness.deliver({ from: PARENT_PHONE, buttonId: buttonIds.leaveDelete });
+
+    expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.familyDeleted);
+    expect(await countRows(harness.db, "parent")).toBe(0);
+    expect(await countRows(harness.db, "student")).toBe(0);
+  });
+});
+
+describe("daily purge", () => {
+  it("deletes only families that left and never answered within the window", async () => {
+    harness = await createHarness();
+    const stale = "+34600555666";
+    const recent = "+34600777888";
+    const archived = "+34600888999";
+
+    await enrollThreeFamilies(harness, stale, recent, archived);
+
+    await harness.db.query(
+      "update parent set status = 'left', left_at = now() - interval '40 days', choice_at = null where phone = $1",
+      [stale],
+    );
+    await harness.db.query("update parent set status = 'left', left_at = now() - interval '2 days' where phone = $1", [
+      recent,
+    ]);
+    await harness.db.query("update parent set status = 'archived', left_at = now() - interval '40 days' where phone = $1", [
+      archived,
+    ]);
+
+    const deleted = await purgeLeftFamilies({ db: harness.db, settings: harness.settings, logger: harness.logger });
+
+    expect(deleted).toBe(1);
+    const remaining = await harness.db.query<{ phone: string }>("select phone from parent order by phone");
+    expect(remaining.rows.map((row) => row.phone)).toEqual([recent, archived]);
+    expect(await countRows(harness.db, "student")).toBe(2);
+  });
+});
+
+async function enrollThreeFamilies(
+  current: Harness,
+  first: string,
+  second: string,
+  third: string,
+): Promise<void> {
+  const base = current.settings.allowedTestNumbers;
+  current.settings.allowedTestNumbers.push(first, second, third);
+  current.settings.allowedTestNumbers.push(...base);
+  for (const phone of [first, second, third]) {
+    await enrolFamily(current, phone);
+  }
+}
