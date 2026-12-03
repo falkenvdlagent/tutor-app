@@ -10,6 +10,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - db-data:/var/lib/postgresql/data
+    # data is internal: no internet. The tunnel is not on it, so it cannot
+    # reach the family data even if the Cloudflare account is taken over.
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tutoring -d tutoring"]
       interval: 10s
@@ -27,6 +31,15 @@ services:
         condition: service_healthy
     expose:
       - "3000"
+    # Bridges the tunnel's network and the database's; it is the only service
+    # that sees both. Root filesystem stays read-only and no capability is
+    # kept: the process listens on 3000 and writes nothing but /tmp.
+    networks: [edge, data]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   # Gives Meta a stable HTTPS address on a subdomain of taratis.org without
   # opening a port. Enable with: docker compose --profile tunnel up -d
@@ -39,6 +52,16 @@ services:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}
     depends_on:
       - app
+    # edge only: the tunnel reaches the assistant and the internet, never db.
+    networks: [edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  edge: {}
+  data:
+    internal: true
 
 volumes:
   db-data:
