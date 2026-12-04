@@ -13,6 +13,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY settings ./settings
+# The linked device's keys live in a named volume; the folder is created here
+# owned by the account that runs the assistant and unreadable to anyone else.
+RUN mkdir -p /app/whatsapp-auth && chown node:node /app/whatsapp-auth && chmod 700 /app/whatsapp-auth
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

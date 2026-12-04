@@ -15,6 +15,14 @@ const envSchema = z.object({
     z.string().url().optional(),
   ),
   PGLITE_DIR: optionalString,
+  /**
+   * The assistant requires this and refuses to start without it: a missing
+   * route would silently pick one of two ways to reach families, and the two
+   * need different credentials. Operator commands ignore it.
+   */
+  WHATSAPP_ROUTE: z.enum(["baileys", "cloud-api"]).optional(),
+  /** Where the linked device's keys live; compose points it at the named volume. */
+  WHATSAPP_AUTH_DIR: z.string().min(1).default("./.data/whatsapp-auth"),
   WHATSAPP_APP_SECRET: optionalString,
   WHATSAPP_VERIFY_TOKEN: optionalString,
   WHATSAPP_ACCESS_TOKEN: optionalString,

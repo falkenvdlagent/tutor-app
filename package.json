@@ -17,9 +17,12 @@
     "db:migrate": "node dist/cli/migrate.js",
     "family:delete": "node dist/cli/delete-family.js",
     "job:purge": "node dist/cli/purge-left-families.js",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "whatsapp:link": "node dist/cli/whatsapp-link.js",
+    "whatsapp:unlink": "node dist/cli/whatsapp-unlink.js"
   },
   "dependencies": {
+    "baileys": "7.0.1",
     "fastify": "^5.2.0",
     "pg": "^8.13.1",
     "zod": "^4.6.7"

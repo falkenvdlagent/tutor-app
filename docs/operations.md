@@ -6,16 +6,110 @@ before milestone 2 is repeated at the end.
 
 ## What the assistant needs
 
-1. A Meta developer account and a WhatsApp Business app (the free test number
-   is enough for milestone 1). Four values come from the app dashboard:
-   `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`,
-   `WHATSAPP_PHONE_NUMBER_ID`.
+`WHATSAPP_ROUTE` picks how the assistant reaches WhatsApp, and it has no
+default: `baileys` links the tutor's own number, `cloud-api` uses Meta's Cloud
+API.
+
+On `baileys` (the route chosen for the classes):
+
+1. The tutor's phone, linked once as a device (below). No Meta account, no
+   webhook address and no tunnel.
+2. A private folder for the session keys, `WHATSAPP_AUTH_DIR`, which compose
+   gives the named volume `whatsapp-auth`.
+3. PostgreSQL beside the assistant, from `docker compose`, or any managed
+   PostgreSQL in the EU.
+
+On `cloud-api` (kept as the way back, for example after the business verifies
+with Meta):
+
+1. A Meta developer account and a WhatsApp Business app. Four values come from
+   the app dashboard: `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`,
+   `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`.
 2. A stable HTTPS address for `POST /webhook`. On the mini PC, a Cloudflare
    Tunnel on one subdomain of the existing domain gives it while opening no
    port and hiding a changing mobile address. The tunnel token goes into the
    host's secret store or the encrypted environment file, never the repository.
-3. PostgreSQL beside the assistant, from `docker compose`, or any managed
-   PostgreSQL in the EU.
+3. PostgreSQL, as above.
+
+The database, the engine, the delivery ledger and the erase rules are the same
+on both routes.
+
+## The tutor's WhatsApp, linked to the assistant
+
+The assistant joins the tutor's WhatsApp as a linked device, the way WhatsApp
+Web does, and only answers the chats the settings allow. It needs no web page
+and no QR code.
+
+### Link the phone
+
+With the assistant stopped, run the link command where the assistant runs:
+
+```bash
+# on the box, through the container image
+docker compose run --rm app node dist/cli/whatsapp-link.js +34600000000
+# from a checkout
+npm run build && npm run whatsapp:link -- +34600000000
+```
+
+It prints a pairing code. On the tutor's phone open WhatsApp, then Linked
+devices, Link a device, Link with phone number instead, and type the code
+within three minutes. The command refuses to run when a session already
+exists: unlink first rather than replace a working link without noticing.
+
+### Keep it
+
+The keys live in `WHATSAPP_AUTH_DIR`. In compose that is the named volume
+`whatsapp-auth`, at `/app/whatsapp-auth`, owned by the `node` user with folder
+mode 700. Every write goes to a temporary file, is flushed to disk and renamed
+into place, so a power cut cannot leave a half-written key that quietly breaks
+the link.
+
+The keys are the whole of the tutor's WhatsApp. They are not in git and not in
+the nightly backup: after a restore the tutor links again, which takes about a
+minute.
+
+WhatsApp logs linked devices out after 14 days without the phone being used.
+The tutor should open WhatsApp on the phone at least once a fortnight; the
+heartbeat below catches the day it does not.
+
+### Unlink
+
+With the assistant stopped, run:
+
+```bash
+docker compose run --rm app node dist/cli/whatsapp-unlink.js
+# or: npm run whatsapp:unlink
+```
+
+It logs the device out on WhatsApp's side and wipes the local keys. When
+WhatsApp cannot be reached it still wipes the keys, and says to remove the
+device on the phone: WhatsApp, Linked devices, Log out. The tutor can also log
+the device out from the phone at any time.
+
+### What a dead link does
+
+- Logged out by WhatsApp (code 401): the assistant wipes the keys, stops
+  reconnecting and `GET /healthz` answers 503, so the heartbeat emails.
+- Another session took the connection over (code 440): it stops reconnecting
+  and stays unhealthy until it is restarted; the new session is the live one.
+- Any other drop: it reconnects with a growing wait, at most 60 seconds.
+- A link down for more than five minutes also answers 503.
+
+### Which chats it answers
+
+The rule for this project is: answer only the numbers listed here. In live
+mode the assistant serves the numbers in `chats.numbers` and `teacherPhones`,
+and nothing else. Any other chat is dropped before it is decrypted: not stored, not
+logged with its number and no read receipt. Add a new family to
+`chats.numbers` and restart.
+
+Test mode keeps the older rule: only `allowedTestNumbers` and `teacherPhones`
+are served, whatever the route.
+
+When the tutor types in a family's chat by hand, the assistant goes quiet there
+for twelve hours and stores only the fact that the tutor wrote, never the text.
+In the tutor's own chat with themselves, `LISTO` marks the open enquiry handled
+and their other notes are left alone.
 
 ## First local check, with invented data
 
@@ -26,28 +120,45 @@ npm install
 npm run dev    # loads .env and, with DATABASE_URL empty in test mode, uses PGlite
 ```
 
+`.env.example` ships `WHATSAPP_ROUTE=baileys`; set it to `cloud-api` to run the
+webhook instead. On `baileys` the app starts without a link, keeps trying to
+connect, and turns `/healthz` into 503 after five minutes without one, which is
+what a first run before linking the phone shows.
+
 Set `mode` in `settings/assistant.es.json` to `test` and list the invented
 numbers in `allowedTestNumbers`. Numbers outside that list are ignored and
 never stored.
 
 ## When a send fails
 
-Meta retries a webhook delivery for up to 7 days. The assistant claims each
-delivery, stores the message, and only marks it finished after the handler
-succeeds. If a send fails, the next delivery of the same message is handled
-again instead of being dropped; the stored row is the chat log, not the
+The assistant claims each delivery, stores the message, and only marks it
+finished after the handler succeeds; the stored row is the chat log, not the
 payload. Deleting a family also marks its unfinished deliveries as finished in
 the same statement, so a late redelivery cannot recreate the family that asked
 to be erased.
+
+Meta retries a webhook delivery for up to 7 days, so on `cloud-api` a failed
+send is repaired by the next delivery of the same message. A linked device
+delivers each message once and nothing resends it, so on `baileys` the
+assistant replays the deliveries that are stored but unfinished, oldest first,
+every time the link opens: each send waits up to 60 seconds for the link, and a
+message left unanswered because the link was down is answered when it returns
+within a day. Older unfinished deliveries are left alone, because the family
+has long since moved on.
 
 ## The teacher's daily loop
 
 - The teacher's phone numbers live in `teacherPhones`. Each new enquiry goes to
   every one of them.
-- Inside 24 hours of the teacher's last message the summary is a normal
-  message. Outside it, the assistant sends the approved utility template if
-  `teacherTemplate` is set, otherwise it holds the summary until the teacher
-  writes.
+- On `baileys` the summary is always a normal text message, sent at once: the
+  24-hour window belongs to the Cloud API, not to a linked device.
+- On `cloud-api`, inside 24 hours of the teacher's last message the summary is
+  a normal message. Outside it, the assistant sends the approved utility
+  template if `teacherTemplate` is set, otherwise it holds the summary until
+  the teacher writes.
+- The teacher answers a numbered list as well as by tapping: on `baileys` the
+  choices arrive as `1.`, `2.`, `3.` and the reply can be the number or the
+  whole word, whatever its case or accents.
 - The template body has five single-line parameters: parent name, student first
   name, school year, subject and preferred times. Approve a body such as
   "Nueva consulta de {{1}} sobre {{2}} ({{3}}, {{4}}). Prefiere {{5}}." WhatsApp
@@ -273,8 +384,9 @@ cd /srv/tutoring-assistant
 cp .env.example .env
 chown root:root .env
 chmod 600 .env
-# fill in the four WHATSAPP_* values, POSTGRES_PASSWORD and TUNNEL_TOKEN
-docker compose --profile tunnel up -d --build
+# fill in WHATSAPP_ROUTE, POSTGRES_PASSWORD and, for the tunnel, TUNNEL_TOKEN;
+# on cloud-api also the four Meta values
+docker compose up -d --build
 ```
 
 A read-only deploy key lets the box fetch new commits and never push. The
@@ -283,10 +395,14 @@ root-owned and mode 600; nothing secret goes into the repository.
 
 ### 7. Publish one path and guard the two accounts
 
-In Cloudflare, route only the `/webhook` path of the subdomain to the tunnel.
-Nothing else on the box is reachable through it. Put two-step sign-in with a
-security key on the Cloudflare account and on the Meta account: whoever holds
-the Cloudflare account can re-route the tunnel.
+On `baileys` skip this step: the assistant dials out to WhatsApp and nothing
+dials in, so the box needs no tunnel and no public address. Link the phone as
+described above instead.
+
+On `cloud-api`, in Cloudflare route only the `/webhook` path of the subdomain to
+the tunnel. Nothing else on the box is reachable through it. Put two-step
+sign-in with a security key on the Cloudflare account and on the Meta account:
+whoever holds the Cloudflare account can re-route the tunnel.
 
 ### 8. Check it
 
@@ -297,7 +413,8 @@ docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/healthz').then(
 curl -sS -o /dev/null -w '%{http_code}\n' https://<subdomain>/webhook
 ```
 
-`/healthz` answers `{"status":"ok"}`. The `/webhook` request without the
+`/healthz` answers `{"status":"ok"}`, or 503 with a reason when the linked
+device is logged out or down. The `/webhook` request without the
 verification parameters answers 403, which is also the proof that a request
 arriving through the tunnel is reaching the assistant.
 
@@ -376,7 +493,9 @@ box keep only the `build --pull` and `up -d` lines.
 ### A nightly encrypted backup to EU storage, 14 days
 
 `pg_dump` streams into restic, which encrypts before anything leaves the box,
-and restic keeps 14 daily snapshots as the plan says. The storage company sees
+and restic keeps 14 daily snapshots as the plan says. Only the database is
+backed up: the WhatsApp session keys are left out on purpose, and the tutor
+links the phone again after a restore. The storage company sees
 ciphertext only, and goes on the privacy register as a processor.
 
 ```bash
@@ -502,8 +621,10 @@ A missed run is caught up at the next boot, because every timer is persistent.
 
 - The owner (who legally runs the classes) is decided; that person is the data
   controller and holds the Meta account.
-- The agent number exists, is not on a personal WhatsApp account, and parents
-  are told which number to message.
+- The number parents are told to message is the tutor's own, linked to the
+  assistant as a device, and the tutor knows that WhatsApp may ban a number
+  used this way; the assistant only replies, never sends first or in bulk, and
+  never shows the account as online.
 - A Spanish adviser has reviewed the privacy notice and the register of
   processing (AEPD's FACILITA_RGPD tool is free), including the archive review
   period and the legal retention period for invoices if payments are ever

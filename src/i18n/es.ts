@@ -47,6 +47,17 @@ export const es = {
     return `Estas son nuestras tarifas:\n${list}\n\nSi quieres apuntar a un alumno o alumna, escribe Inscribir.`;
   },
 
+  /**
+   * The linked-device route cannot send reply buttons, so the same choices
+   * travel as a numbered list and the engine accepts the number or the label.
+   */
+  choicesHint: "Responde con el número o la palabra.",
+
+  numberedChoices(body: string, labels: readonly string[]): string {
+    const list = labels.map((label, index) => `${index + 1}. ${label}`).join("\n");
+    return `${body}\n${list}\n${es.choicesHint}`;
+  },
+
   askParentName: "¿Cómo te llamas? Escribe tu nombre y apellidos.",
 
   askStudentName: "¿Cómo se llama el alumno o la alumna? Solo el nombre, por favor.",

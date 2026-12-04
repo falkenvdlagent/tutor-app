@@ -28,6 +28,18 @@ export const settingsSchema = z.object({
   rates: z.array(rateSchema).min(1).max(10),
   teacherPhones: z.array(phone).min(1).max(10),
   allowedTestNumbers: z.array(phone).max(50),
+  /*
+   * The rule chosen for this project: answer only the numbers listed here.
+   * In live mode nothing
+   * outside this list and teacherPhones is decrypted, stored or answered, so
+   * the tutor's friends and family are left alone. A new family is added here
+   * and the assistant restarted.
+   */
+  chats: z
+    .object({
+      numbers: z.array(phone).max(500),
+    })
+    .default({ numbers: [] }),
   leaveChoiceDays: z.number().int().min(1).max(365),
   privacyNoticeVersion: z.string().min(1).max(40),
   privacyNotice: z.string().min(1).max(2000),

@@ -26,6 +26,9 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgres://tutoring:${POSTGRES_PASSWORD}@db:5432/tutoring
+      # The linked-device session, in the named volume below rather than on the
+      # read-only container filesystem.
+      WHATSAPP_AUTH_DIR: /app/whatsapp-auth
     depends_on:
       db:
         condition: service_healthy
@@ -33,8 +36,11 @@ services:
       - "3000"
     # Bridges the tunnel's network and the database's; it is the only service
     # that sees both. Root filesystem stays read-only and no capability is
-    # kept: the process listens on 3000 and writes nothing but /tmp.
+    # kept: the process listens on 3000 and writes only /tmp and the WhatsApp
+    # session volume below.
     networks: [edge, data]
+    volumes:
+      - whatsapp-auth:/app/whatsapp-auth
     read_only: true
     tmpfs:
       - /tmp
@@ -65,3 +71,5 @@ networks:
 
 volumes:
   db-data:
+  # The tutor's WhatsApp session keys: kept across restarts, never in a backup.
+  whatsapp-auth:

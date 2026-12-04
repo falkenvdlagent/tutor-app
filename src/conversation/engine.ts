@@ -55,7 +55,42 @@ export interface EngineDeps {
   settings: Settings;
   sender: WhatsAppSender;
   logger: SafeLogger;
+  /**
+   * Meta only lets a business reply freely inside 24 hours of the teacher's own
+   * message; the linked device has no such window and sends the summary at
+   * once. "template-window" is the Cloud API route and the default.
+   */
+  teacherSummaryMode?: "template-window" | "direct";
   now?: () => Date;
+}
+
+/**
+ * A typed choice counts when the last prompt offered buttons: the option's
+ * number or its whole label is that button. Case, accents and surrounding
+ * punctuation are ignored, so "1", "acepto" and "¡Acepto!" are one answer;
+ * "no acepto" still never matches "acepto".
+ */
+export function matchChoice(text: string | null, buttons: readonly ReplyButton[]): string | null {
+  const raw = (text ?? "").trim();
+  if (raw.length === 0 || buttons.length === 0) return null;
+
+  const asNumber = /^\d{1,2}$/.test(raw) ? Number(raw) : null;
+  if (asNumber !== null && asNumber >= 1 && asNumber <= buttons.length) {
+    return buttons[asNumber - 1]?.id ?? null;
+  }
+
+  const normalise = (value: string): string =>
+    value
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N} ]+/gu, " ")
+      .trim()
+      .replace(/\s+/g, " ");
+
+  const wanted = normalise(raw);
+  if (wanted.length === 0) return null;
+  return buttons.find((button) => normalise(button.title) === wanted)?.id ?? null;
 }
 
 const menuButtons: ReplyButton[] = [
@@ -124,14 +159,15 @@ async function handleParent(deps: EngineDeps, event: InboundEvent): Promise<void
   }
 
   if (conversation.state === "awaiting_leave_choice") {
-    if (event.buttonId === buttonIds.leaveArchive) {
+    const chosen = event.buttonId ?? matchChoice(event.text, leaveButtons);
+    if (chosen === buttonIds.leaveArchive) {
       await markArchived(db, parent.id);
       await recordArchiveConsent(db, parent.id, settings.privacyNoticeVersion, deliveryKey(event.whatsappMessageId));
       await reply(deps, parent, "text", es.archiveKept);
       await clearConversation(db, parent.id);
       return;
     }
-    if (event.buttonId === buttonIds.leaveDelete) {
+    if (chosen === buttonIds.leaveDelete) {
       const outcome = await deleteAndConfirm(deps, parent, event.whatsappMessageId);
       if (!outcome) {
         await reply(deps, parent, "text", es.nothingToDelete);
@@ -143,11 +179,12 @@ async function handleParent(deps: EngineDeps, event: InboundEvent): Promise<void
   }
 
   if (conversation.state === "awaiting_consent") {
-    if (event.buttonId === buttonIds.consentYes) {
+    const chosen = event.buttonId ?? matchChoice(event.text, consentButtons);
+    if (chosen === buttonIds.consentYes) {
       await completeEnrolment(deps, parent, conversation, event.whatsappMessageId);
       return;
     }
-    if (event.buttonId === buttonIds.consentNo) {
+    if (chosen === buttonIds.consentNo) {
       await recordConsentRefused(
         db,
         parent.id,
@@ -179,10 +216,11 @@ async function handleMenu(
   const { settings, logger } = deps;
   const text = (event.text ?? "").trim().toLowerCase();
   const isGreeting = /^(hola|buenas|buenos d[ií]as|buenas tardes|buenas noches)[.! ]*$/.test(text);
+  const chosen = event.buttonId ?? matchChoice(event.text, menuButtons);
   const isKnownCommand =
-    event.buttonId === buttonIds.menuHours ||
-    event.buttonId === buttonIds.menuRates ||
-    event.buttonId === buttonIds.menuEnrol ||
+    chosen === buttonIds.menuHours ||
+    chosen === buttonIds.menuRates ||
+    chosen === buttonIds.menuEnrol ||
     text === "horarios" ||
     text === "tarifas" ||
     text === "inscribir";
@@ -193,15 +231,15 @@ async function handleMenu(
     return;
   }
 
-  if (event.buttonId === buttonIds.menuHours || text === "horarios") {
+  if (chosen === buttonIds.menuHours || text === "horarios") {
     await reply(deps, parent, "text", es.hours(settings.hours));
     return;
   }
-  if (event.buttonId === buttonIds.menuRates || text === "tarifas") {
+  if (chosen === buttonIds.menuRates || text === "tarifas") {
     await reply(deps, parent, "text", es.rates(settings.rates));
     return;
   }
-  if (event.buttonId === buttonIds.menuEnrol || text === "inscribir") {
+  if (chosen === buttonIds.menuEnrol || text === "inscribir") {
     await reply(deps, parent, "text", es.askParentName);
     await setConversation(deps.db, parent.id, "awaiting_parent_name", {});
     return;
@@ -393,6 +431,14 @@ async function notifyTeachers(
     }
 
     try {
+      if (deps.teacherSummaryMode === "direct") {
+        const summary = es.teacherSummary(fields);
+        await sender.sendText(notification.phone, summary);
+        await recordOutbound(db, { phone: notification.phone, parentId, kind: "text", text: summary });
+        await markNotificationSent(db, notification.notificationId);
+        continue;
+      }
+
       const withinWindow = await hadInboundSince(db, notification.phone, windowStart);
 
       if (withinWindow) {

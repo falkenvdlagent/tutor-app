@@ -82,6 +82,39 @@ export async function hadInboundSince(db: Database, phone: string, since: Date):
 }
 
 /**
+ * The tutor typing by hand in a family's chat. A kind of its own with no text,
+ * so the chat log shows that the assistant went quiet there without keeping
+ * what the tutor wrote.
+ */
+export async function recordTutorMessage(db: Database, message: {
+  phone: string;
+  parentId: string | null;
+  whatsappMessageId: string;
+}): Promise<void> {
+  await db.query(
+    `insert into message_log (id, parent_id, direction, contact_phone, whatsapp_message_id, kind, text)
+     values ($1, $2, 'in', $3, $4, 'tutor', null)
+     on conflict (whatsapp_message_id) where whatsapp_message_id is not null do nothing`,
+    [randomUUID(), message.parentId, message.phone, message.whatsappMessageId],
+  );
+}
+
+/**
+ * True while the assistant is giving the tutor's own messages the floor. The
+ * cutoff is the database's clock, the same clock that stamped the row, so the
+ * window is measurable after the fact.
+ */
+export async function hadTutorMessageWithin(db: Database, phone: string, hours: number): Promise<boolean> {
+  const result = await db.query<{ present: number }>(
+    `select 1 as present from message_log
+      where contact_phone = $1 and kind = 'tutor' and created_at >= now() - make_interval(hours => $2)
+      limit 1`,
+    [phone, hours],
+  );
+  return result.rows.length > 0;
+}
+
+/**
  * Drops delivery ids older than Meta's retry window. A delivery older than
  * that is never retried, so forgetting it cannot produce a second reply.
  */
