@@ -99,9 +99,10 @@ the device out from the phone at any time.
 
 The rule for this project is: answer only the numbers listed here. In live
 mode the assistant serves the numbers in `chats.numbers` and `teacherPhones`,
-and nothing else. Any other chat is dropped before it is decrypted: not stored, not
-logged with its number and no read receipt. Add a new family to
-`chats.numbers` and restart.
+and nothing else. Any other chat is left alone: a named-number chat is refused
+before it is decrypted, a hidden-number chat is looked up once to learn its
+number and then refused; nothing is stored, nothing is logged with its number
+and no read receipt is sent. Add a new family to `chats.numbers` and restart.
 
 Test mode keeps the older rule: only `allowedTestNumbers` and `teacherPhones`
 are served, whatever the route.
@@ -156,9 +157,10 @@ has long since moved on.
   a normal message. Outside it, the assistant sends the approved utility
   template if `teacherTemplate` is set, otherwise it holds the summary until
   the teacher writes.
-- The teacher answers a numbered list as well as by tapping: on `baileys` the
-  choices arrive as `1.`, `2.`, `3.` and the reply can be the number or the
-  whole word, whatever its case or accents.
+- Families answer a numbered list: on `baileys` the choices arrive as `1.`,
+  `2.`, `3.` and the reply can be the number or the whole word, whatever its
+  case or accents. The teacher gets plain summaries and answers `LISTO`, never a
+  list.
 - The template body has five single-line parameters: parent name, student first
   name, school year, subject and preferred times. Approve a body such as
   "Nueva consulta de {{1}} sobre {{2}} ({{3}}, {{4}}). Prefiere {{5}}." WhatsApp
@@ -384,9 +386,10 @@ cd /srv/tutoring-assistant
 cp .env.example .env
 chown root:root .env
 chmod 600 .env
-# fill in WHATSAPP_ROUTE, POSTGRES_PASSWORD and, for the tunnel, TUNNEL_TOKEN;
-# on cloud-api also the four Meta values
-docker compose up -d --build
+# fill in WHATSAPP_ROUTE and POSTGRES_PASSWORD; on cloud-api also TUNNEL_TOKEN
+# and the four Meta values
+docker compose up -d --build                      # WHATSAPP_ROUTE=baileys
+docker compose --profile tunnel up -d --build     # WHATSAPP_ROUTE=cloud-api
 ```
 
 A read-only deploy key lets the box fetch new commits and never push. The
@@ -408,7 +411,7 @@ whoever holds the Cloudflare account can re-route the tunnel.
 
 ```bash
 ss -tulpn      # nothing listening on an outside address
-docker compose ps      # db, app and cloudflared up; app reports healthy
+docker compose ps      # db and app up, plus cloudflared on cloud-api; app reports healthy
 docker compose exec -T app node -e "fetch('http://127.0.0.1:3000/healthz').then(r=>r.text()).then(console.log)"
 curl -sS -o /dev/null -w '%{http_code}\n' https://<subdomain>/webhook
 ```
@@ -468,9 +471,11 @@ After=network-online.target docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/tutoring-assistant
-ExecStart=/usr/bin/docker compose --profile tunnel build --pull
-ExecStart=/usr/bin/docker compose --profile tunnel pull --ignore-buildable
-ExecStart=/usr/bin/docker compose --profile tunnel up -d
+# On cloud-api add --profile tunnel to each line; on baileys the tunnel service
+# is not used, and naming the profile there stops at an empty TUNNEL_TOKEN.
+ExecStart=/usr/bin/docker compose build --pull
+ExecStart=/usr/bin/docker compose pull --ignore-buildable
+ExecStart=/usr/bin/docker compose up -d
 ```
 
 ```ini

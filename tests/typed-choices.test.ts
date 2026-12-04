@@ -39,7 +39,7 @@ describe("typed choices", () => {
     harness = await createHarness();
     await harness.deliver({ from: PARENT_PHONE, body: "hola" });
 
-    await harness.deliver({ from: PARENT_PHONE, body: "¡Tarifas!" });
+    await harness.deliver({ from: PARENT_PHONE, body: "¡Tárifas!" });
 
     expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.rates(harness.settings.rates));
   });
@@ -56,7 +56,7 @@ describe("typed choices", () => {
     expect(harness.sender.lastTo(PARENT_PHONE)?.text).toBe(es.consentRefused);
   });
 
-  it("takes an accented, upper-case label on the consent step", async () => {
+  it("takes an upper-case label on the consent step", async () => {
     harness = await createHarness();
     await reachConsent(harness);
 
@@ -89,7 +89,7 @@ describe("typed choices", () => {
     expect(await countRows(harness.db, "parent")).toBe(0);
   });
 
-  it("takes the leaving label written without its accents", async () => {
+  it("takes the leaving label written in lower case", async () => {
     harness = await createHarness();
     await harness.deliver({ from: PARENT_PHONE, body: "hola" });
     await harness.deliver({ from: PARENT_PHONE, body: "BAJA" });

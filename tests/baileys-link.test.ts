@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linkPhone, unlinkPhone } from "../src/whatsapp/baileys/link.js";
+import { hasSession } from "../src/whatsapp/baileys/auth-state.js";
 import { captureLogger } from "./helpers/harness.js";
 import { StandInSocket, TUTOR_PHONE } from "./helpers/baileys.js";
 
@@ -20,25 +21,63 @@ async function freshFolder(): Promise<string> {
 
 const logger = captureLogger();
 
+async function saveRegisteredCreds(authDir: string): Promise<void> {
+  await writeFile(
+    join(authDir, "creds.json"),
+    JSON.stringify({ registered: true, me: { id: "34600111222:1@s.whatsapp.net" } }),
+  );
+}
+
 describe("linking and unlinking the tutor's phone", () => {
-  it("prints a pairing code, waits for the phone and saves the session", async () => {
+  it("asks for the code once WhatsApp offers to pair, and reads the restart as linked", async () => {
     const authDir = await freshFolder();
     const socket = new StandInSocket();
     const lines: string[] = [];
 
-    socket.openAfterPairingCode = true;
+    socket.pairAfterPairingCode = true;
     await linkPhone({
       authDir,
       phone: TUTOR_PHONE,
       logger,
       write: (line) => lines.push(line),
-      openSocket: async () => ({ socket }),
+      timeoutMs: 2000,
+      openSocket: async () => {
+        setImmediate(() => socket.askToPair());
+        return { socket, saveCreds: async () => saveRegisteredCreds(authDir) };
+      },
     });
 
     expect(socket.pairingCodeRequestedFor).toBe("34600111222");
     expect(lines[0]).toBe("Pairing code: ABCD1234");
     expect(lines.at(-1)).toContain("Linked.");
+    expect(await hasSession(authDir)).toBe(true);
     expect(socket.ended).toBe(true);
+  });
+
+  it("clears creds left unregistered by an earlier attempt before it starts", async () => {
+    const authDir = await freshFolder();
+    await writeFile(
+      join(authDir, "creds.json"),
+      JSON.stringify({ registered: false, me: { id: "34600111222:1@s.whatsapp.net" } }),
+    );
+    const socket = new StandInSocket();
+    socket.pairAfterPairingCode = true;
+    let atOpen: string[] = [];
+
+    await linkPhone({
+      authDir,
+      phone: TUTOR_PHONE,
+      logger,
+      write: () => undefined,
+      openSocket: async () => {
+        atOpen = await readdir(authDir);
+        setImmediate(() => socket.askToPair());
+        return { socket, saveCreds: async () => saveRegisteredCreds(authDir) };
+      },
+    });
+
+    expect(atOpen).toEqual([]);
+    expect(await hasSession(authDir)).toBe(true);
   });
 
   it("refuses to link over an existing session", async () => {
@@ -61,7 +100,7 @@ describe("linking and unlinking the tutor's phone", () => {
     expect(opened).toBe(false);
   });
 
-  it("gives up when the phone does not confirm the code", async () => {
+  it("gives up when the phone does not confirm the code, without asking for one too early", async () => {
     const authDir = await freshFolder();
     const socket = new StandInSocket();
 
@@ -75,6 +114,8 @@ describe("linking and unlinking the tutor's phone", () => {
         openSocket: async () => ({ socket }),
       }),
     ).rejects.toThrow("did not confirm the code in time");
+    expect(socket.askedToPair).toBe(false);
+    expect(socket.pairingCodeRequestedFor).toBe(null);
     expect(socket.ended).toBe(true);
   });
 

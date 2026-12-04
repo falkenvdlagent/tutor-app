@@ -71,6 +71,35 @@ export interface OpenSocketOptions {
   ignoreJid: (jid: string) => boolean;
 }
 
+/** A jid without its device suffix: 34600:12@s.whatsapp.net becomes 34600@s.whatsapp.net. */
+function bareJid(jid: string | null | undefined): string | null {
+  if (!jid) return null;
+  const [user, server] = jid.split("@");
+  if (!user || !server) return null;
+  return `${user.split(":")[0]}@${server}`;
+}
+
+/**
+ * Baileys runs the ignore filter on a stanza's `from`, which for a message the
+ * tutor types on their phone is the linked account itself. A filter built only
+ * from the configured chats would drop those before decryption, so the
+ * twelve-hour quiet window could never start. The account's own ids always
+ * pass the filter, whatever the settings say about them.
+ */
+export function ignoreOtherJids(
+  me: { id?: string | null; lid?: string | null } | null | undefined,
+  ignoreJid: (jid: string) => boolean,
+): (jid: string) => boolean {
+  const own = new Set([bareJid(me?.id), bareJid(me?.lid), me?.lid].filter((jid): jid is string => Boolean(jid)));
+  if (own.size === 0) return ignoreJid;
+  return (jid: string) => {
+    const bare = bareJid(jid);
+    if (bare !== null && own.has(bare)) return false;
+    if (own.has(jid)) return false;
+    return ignoreJid(jid);
+  };
+}
+
 export interface OpenSocketResult {
   socket: BaileysSocket;
   saveCreds: () => Promise<void>;
@@ -92,7 +121,7 @@ export async function openBaileysSocket(options: OpenSocketOptions): Promise<Ope
     markOnlineOnConnect: false,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => false,
-    shouldIgnoreJid: options.ignoreJid,
+    shouldIgnoreJid: ignoreOtherJids(store.state.creds.me, options.ignoreJid),
     browser: Browsers.appropriate("Chrome"),
     connectTimeoutMs: 60_000,
     defaultQueryTimeoutMs: 60_000,

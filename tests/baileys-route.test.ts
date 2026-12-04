@@ -78,6 +78,16 @@ async function textsSent(socket: StandInSocket): Promise<string[]> {
   return socket.sent.map((message) => message.text);
 }
 
+/** Waits for a condition the route reaches on its own, without a fixed sleep. */
+async function until(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("the route never reached the expected state");
+}
+
 describe("the linked-device route", () => {
   it("answers a listed family with the choices spelled out as numbers", async () => {
     const { socket, route, db } = await startRoute();
@@ -219,6 +229,23 @@ describe("the linked-device route", () => {
     await expect(route.sender.sendText(PARENT_PHONE, "hola")).rejects.toThrow(
       "the WhatsApp link did not open in time",
     );
+  });
+
+  it("lets a reply wait inside a handler for a link that reopens", async () => {
+    const { socket, route, db } = await startRoute({}, { sendTimeoutMs: 5000, reconnectInitialMs: 60_000 });
+    socket.open();
+    await route.whenIdle();
+
+    socket.close(500);
+    socket.notify(waMessage({ id: "m10", content: textContent("hola") }));
+    // The handler is mid-reply when the link comes back: the open must reach
+    // the waiting send, not queue behind the handler that is waiting for it.
+    await until(async () => (await countRows(db, "message_log")) === 1);
+    socket.open();
+    await route.whenIdle();
+
+    expect(socket.sent).toHaveLength(1);
+    expect(socket.sent[0]?.jid).toBe(PARENT_JID);
   });
 
   it("wipes the session and reports unhealthy when WhatsApp logs the device out", async () => {

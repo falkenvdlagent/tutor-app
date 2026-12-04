@@ -81,8 +81,10 @@ export class StandInSocket implements BaileysSocket {
   loggedOut = false;
   pairingCodeRequestedFor: string | null = null;
   failSends = false;
-  /** Opens the link right after the code is asked for, as a phone would. */
-  openAfterPairingCode = false;
+  /** The stand-in asks to pair before it lets a code be requested, as WhatsApp does. */
+  askedToPair = false;
+  /** Accepts the code after it is asked for: saves the keys and restarts the socket. */
+  pairAfterPairingCode = false;
 
   private readonly listeners = new Map<keyof BaileysEvents, ((payload: never) => void)[]>();
   private nextSendId = 1;
@@ -109,11 +111,12 @@ export class StandInSocket implements BaileysSocket {
   }
 
   async requestPairingCode(phone: string): Promise<string> {
+    if (!this.askedToPair) throw new Error("Connection Closed");
     this.pairingCodeRequestedFor = phone;
-    if (this.openAfterPairingCode) {
+    if (this.pairAfterPairingCode) {
       // setImmediate, not a timer: the caller registers its listener on the
-      // lines after this promise resolves, and must see the open.
-      setImmediate(() => this.open());
+      // lines after this promise resolves, and must see the restart.
+      setImmediate(() => this.close(515));
     }
     return "ABCD1234";
   }
@@ -129,6 +132,12 @@ export class StandInSocket implements BaileysSocket {
   /** The phone confirmed the link. */
   open(): void {
     this.emit("connection.update", { connection: "open" });
+  }
+
+  /** WhatsApp opens the socket and offers to pair, which is when a code may be asked for. */
+  askToPair(): void {
+    this.askedToPair = true;
+    this.emit("connection.update", { qr: "2@pairing-ref" });
   }
 
   /** WhatsApp closed the connection, with the code it gave. */

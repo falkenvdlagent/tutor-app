@@ -130,7 +130,7 @@ export class BaileysRoute {
   async stop(): Promise<void> {
     this.stopReason = "stopped";
     await this.whenIdle();
-    await this.shutDown();
+    this.shutDown();
   }
 
   /** Resolves once the work already taken from the link has finished. */
@@ -146,12 +146,12 @@ export class BaileysRoute {
       ignoreJid: (jid) => this.ignoreJid(jid),
     });
     this.socket = socket;
+    // The link's own state is applied as each update arrives, never queued
+    // behind inbound work: a send waiting for the link must see it open, and a
+    // drop must reach the health answer and the next send at once. Only the
+    // work an update starts, such as the replay, joins the inbound queue.
     socket.ev.on("connection.update", (update) => {
-      this.inflight = this.inflight
-        .then(() => this.onConnectionUpdate(update))
-        .catch(() => {
-          this.options.logger.warn({ event: "whatsapp_link_update_failed" }, "a link update could not be handled");
-        });
+      this.onConnectionUpdate(update);
     });
     socket.ev.on("messages.upsert", (payload) => {
       this.inflight = this.inflight.then(() => this.onUpsert(payload)).catch(() => {
@@ -160,7 +160,7 @@ export class BaileysRoute {
     });
   }
 
-  private async onConnectionUpdate(update: ConnectionUpdate): Promise<void> {
+  private onConnectionUpdate(update: ConnectionUpdate): void {
     if (this.state === "stopped") return;
 
     if (update.connection === "open") {
@@ -172,7 +172,7 @@ export class BaileysRoute {
         clearTimeout(waiter.timer);
         waiter.resolve();
       }
-      await this.replayUnfinished();
+      this.enqueue(() => this.replayUnfinished());
       return;
     }
 
@@ -185,15 +185,20 @@ export class BaileysRoute {
         // WhatsApp logged the device out: the keys are dead, and keeping them
         // would make the next start look linked when it is not.
         this.stopReason = "logged-out";
-        await this.shutDown();
-        await wipeSession(this.options.authDir);
-        this.options.logger.warn({ event: "whatsapp_logged_out" }, "WhatsApp logged the device out; the session was wiped");
+        this.shutDown();
+        this.enqueue(async () => {
+          await wipeSession(this.options.authDir);
+          this.options.logger.warn(
+            { event: "whatsapp_logged_out" },
+            "WhatsApp logged the device out; the session was wiped",
+          );
+        });
         return;
       }
       if (statusCode === 440) {
         // Another device took the connection over; reconnecting would fight it.
         this.stopReason = "connection-replaced";
-        await this.shutDown();
+        this.shutDown();
         this.options.logger.warn(
           { event: "whatsapp_connection_replaced" },
           "another session replaced the link; not reconnecting",
@@ -220,8 +225,15 @@ export class BaileysRoute {
     }, delay);
   }
 
+  /** One piece of work at a time on the inbound queue, logged when it fails. */
+  private enqueue(work: () => Promise<void>): void {
+    this.inflight = this.inflight.then(work).catch(() => {
+      this.options.logger.warn({ event: "whatsapp_link_update_failed" }, "a link update could not be handled");
+    });
+  }
+
   /** Empties the waiters and closes the socket without reconnecting. */
-  private async shutDown(): Promise<void> {
+  private shutDown(): void {
     this.state = "stopped";
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -235,7 +247,7 @@ export class BaileysRoute {
     const socket = this.socket;
     this.socket = null;
     if (socket) {
-      await socket.end(undefined).catch(() => undefined);
+      void socket.end(undefined).catch(() => undefined);
     }
   }
 

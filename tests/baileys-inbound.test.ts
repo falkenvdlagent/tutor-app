@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mapInbound } from "../src/whatsapp/baileys/inbound.js";
+import { ignoreOtherJids } from "../src/whatsapp/baileys/socket.js";
 import {
   HIDDEN_NUMBER_LID,
   PARENT_JID,
@@ -133,7 +134,7 @@ describe("Baileys inbound", () => {
     expect(mapped).toEqual({ skipped: "older-than-a-day" });
   });
 
-  it("names the tutor's own number when the message came from their phone", async () => {
+  it("takes the number from a named-number chat's jid", async () => {
     const mapped = await mapInbound(
       waMessage({ chatJid: "34600777888@s.whatsapp.net", content: textContent("LISTO"), timestamp: nowSeconds }),
       noMapping,
@@ -142,5 +143,29 @@ describe("Baileys inbound", () => {
 
     expect(mapped).toMatchObject({ mapped: { from: "+34600777888" } });
     expect(mapped).not.toMatchObject({ mapped: { from: TUTOR_PHONE } });
+  });
+});
+
+describe("the link's ignore filter", () => {
+  const ownNumber = "34600111222";
+  const ownLid = "99887766554433@lid";
+  const served = (jid: string): boolean => jid !== PARENT_JID;
+
+  it("never drops the linked account's own messages, though its number is not a served chat", () => {
+    // Baileys filters on the stanza's from, which for the tutor's own typing is
+    // the account itself; dropping it would stop the quiet window ever starting.
+    const filter = ignoreOtherJids({ id: `${ownNumber}:12@s.whatsapp.net`, lid: ownLid }, served);
+
+    expect(filter(`${ownNumber}@s.whatsapp.net`)).toBe(false);
+    expect(filter(`${ownNumber}:12@s.whatsapp.net`)).toBe(false);
+    expect(filter(ownLid)).toBe(false);
+    expect(filter(PARENT_JID)).toBe(false);
+  });
+
+  it("still drops every other chat the settings do not serve", () => {
+    const filter = ignoreOtherJids({ id: `${ownNumber}:12@s.whatsapp.net`, lid: ownLid }, served);
+
+    expect(filter("34600777888@s.whatsapp.net")).toBe(true);
+    expect(ignoreOtherJids(null, (jid) => jid.endsWith("@lid"))("5511999999999@lid")).toBe(true);
   });
 });

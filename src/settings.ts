@@ -30,10 +30,10 @@ export const settingsSchema = z.object({
   allowedTestNumbers: z.array(phone).max(50),
   /*
    * The rule chosen for this project: answer only the numbers listed here.
-   * In live mode nothing
-   * outside this list and teacherPhones is decrypted, stored or answered, so
-   * the tutor's friends and family are left alone. A new family is added here
-   * and the assistant restarted.
+   * In live mode nothing outside this list and teacherPhones reaches the
+   * engine or the database, so the tutor's friends and family are left alone;
+   * a hidden-number chat is looked up once to learn its number and then
+   * refused. A new family is added here and the assistant restarted.
    */
   chats: z
     .object({
