@@ -99,10 +99,12 @@ the device out from the phone at any time.
 
 The rule for this project is: answer only the numbers listed here. In live
 mode the assistant serves the numbers in `chats.numbers` and `teacherPhones`,
-and nothing else. Any other chat is left alone: a named-number chat is refused
-before it is decrypted, a hidden-number chat is looked up once to learn its
-number and then refused; nothing is stored, nothing is logged with its number
-and no read receipt is sent. Add a new family to `chats.numbers` and restart.
+and nothing else. Any other chat is left alone: a family's named-number chat is
+refused before it is decrypted, a hidden-number chat is looked up once to learn
+its number and then refused, and whatever the tutor types in any chat is
+decrypted and then dropped unless the chat is served; nothing is stored,
+nothing is logged with its number and no read receipt is sent. Add a new family
+to `chats.numbers` and restart.
 
 Test mode keeps the older rule: only `allowedTestNumbers` and `teacherPhones`
 are served, whatever the route.

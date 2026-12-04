@@ -246,6 +246,11 @@ describe("the linked-device route", () => {
 
     expect(socket.sent).toHaveLength(1);
     expect(socket.sent[0]?.jid).toBe(PARENT_JID);
+    // The waiting handler itself answered: a reply produced by the replay on
+    // open would mean the send timed out and the test proves nothing.
+    const lines = running?.logger.lines.join("\n") ?? "";
+    expect(lines).not.toContain("deliveries_replayed");
+    expect(lines).not.toContain("delivery_retried");
   });
 
   it("wipes the session and reports unhealthy when WhatsApp logs the device out", async () => {

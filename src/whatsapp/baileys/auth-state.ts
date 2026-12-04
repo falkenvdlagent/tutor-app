@@ -127,8 +127,19 @@ export async function hasSession(folder: string): Promise<boolean> {
   }
 }
 
-/** Empties the folder after a logout, so no key outlives the link. */
+/** Empties the folder of the files the store writes, so no key outlives the link. */
 export async function wipeSession(folder: string): Promise<void> {
-  const entries = await readdir(folder).catch(() => [] as string[]);
-  await Promise.all(entries.map((entry) => rm(join(folder, entry), { recursive: true, force: true })));
+  // Only the store's own files go: WHATSAPP_AUTH_DIR can point at a folder that
+  // holds more than these keys, and nothing else in it belongs to the store.
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && isStoreFile(entry.name))
+      .map((entry) => rm(join(folder, entry.name), { force: true })),
+  );
+}
+
+/** creds.json, a <type>-<id>.json key file, and the temporary file a write makes beside one. */
+function isStoreFile(name: string): boolean {
+  return name.endsWith(".json") || /\.json\.[0-9a-f-]+\.tmp$/i.test(name);
 }

@@ -114,8 +114,26 @@ describe("linking and unlinking the tutor's phone", () => {
         openSocket: async () => ({ socket }),
       }),
     ).rejects.toThrow("did not confirm the code in time");
-    expect(socket.askedToPair).toBe(false);
     expect(socket.pairingCodeRequestedFor).toBe(null);
+    expect(socket.ended).toBe(true);
+  });
+
+  it("says at once when WhatsApp closes the link before offering a pairing code", async () => {
+    const authDir = await freshFolder();
+    const socket = new StandInSocket();
+
+    await expect(
+      linkPhone({
+        authDir,
+        phone: TUTOR_PHONE,
+        logger,
+        write: () => undefined,
+        openSocket: async () => {
+          setImmediate(() => socket.close(405));
+          return { socket };
+        },
+      }),
+    ).rejects.toThrow("before it offered a pairing code (code 405)");
     expect(socket.ended).toBe(true);
   });
 

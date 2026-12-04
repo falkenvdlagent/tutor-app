@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasSession, readAuthState, wipeSession } from "../src/whatsapp/baileys/auth-state.js";
@@ -62,6 +62,18 @@ describe("the linked device's key store", () => {
     await wipeSession(dir);
 
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("leaves the folder's other files alone, so a shared folder keeps its data", async () => {
+    const dir = await freshFolder();
+    const store = await readAuthState(dir);
+    await store.saveCreds();
+    await writeFile(join(dir, "notes.txt"), "not the store's");
+    await mkdir(join(dir, "pglite"));
+
+    await wipeSession(dir);
+
+    expect((await readdir(dir)).sort()).toEqual(["notes.txt", "pglite"]);
   });
 
   it("refuses a path that is a file, so keys never land in the wrong place", async () => {

@@ -296,10 +296,12 @@ export class BaileysRoute {
   }
 
   /**
-   * Baileys drops a chat here before it is decrypted, so a chat outside the
-   * configured list never reaches the engine, the database or a read receipt.
-   * A hidden-number chat cannot be judged until its phone id is known, so it
-   * passes this filter and is refused after the mapping instead.
+   * Baileys drops a chat here before it is decrypted, so a family's chat outside
+   * the configured list never reaches the engine, the database or a read
+   * receipt. Two exceptions pass on purpose: a hidden-number chat, which cannot
+   * be judged until its phone id is looked up, and the tutor's own messages,
+   * which come from the linked account and are read so the quiet window can
+   * start; both are left alone after the mapping unless the chat is served.
    */
   private ignoreJid(jid: string): boolean {
     if (isIgnoredJid(jid)) return true;

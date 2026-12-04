@@ -83,17 +83,26 @@ function pairWithCode(options: PairingOptions): Promise<void> {
 
       if (update.connection === "close") {
         const statusCode = update.lastDisconnect?.error?.output?.statusCode;
+        if (!codeRequested) {
+          // A socket that closed before it offered to pair can never pair, so
+          // say so now, with the code WhatsApp gave, instead of timing out.
+          const named = statusCode === undefined ? "no code given" : `code ${statusCode}`;
+          finish(
+            new Error(
+              `WhatsApp closed the link before it offered a pairing code (${named}); check the network and run the command again`,
+            ),
+          );
+          return;
+        }
         if (statusCode === 401) {
           finish(new Error("the phone rejected the code; run the command again for a new one"));
           return;
         }
-        if (statusCode === RESTART_REQUIRED && codeRequested) {
+        if (statusCode === RESTART_REQUIRED) {
           void confirmSaved();
           return;
         }
-        if (codeRequested) {
-          finish(new Error("WhatsApp closed the link before the phone confirmed the code; run the command again"));
-        }
+        finish(new Error("WhatsApp closed the link before the phone confirmed the code; run the command again"));
         return;
       }
 
