@@ -154,8 +154,9 @@ export class StandInSocket implements BaileysSocket {
     this.emit("messages.upsert", { messages: [message], type: "notify" });
   }
 
-  upsertHistory(message: WAMessage): void {
-    this.emit("messages.upsert", { messages: [message], type: "append" });
+  /** A batch of messages that reached WhatsApp while the link was down. */
+  offline(...messages: WAMessage[]): void {
+    this.emit("messages.upsert", { messages, type: "append" });
   }
 
   private emit<E extends keyof BaileysEvents>(event: E, payload: BaileysEvents[E]): void {

@@ -327,15 +327,32 @@ describe("the linked-device route", () => {
     expect(rows?.rows).toEqual([{ status: "sent" }]);
   });
 
-  it("ignores history and appended messages", async () => {
+  it("answers a message that reached WhatsApp while the link was down", async () => {
     const { socket, route, db } = await startRoute();
     socket.open();
     await route.whenIdle();
 
-    socket.upsertHistory(waMessage({ id: "h1", content: textContent("hola de ayer") }));
+    socket.offline(waMessage({ id: "o1", content: textContent("hola") }));
     await route.whenIdle();
 
-    expect(await countRows(db, "message_log")).toBe(0);
+    expect(await textsSent(socket)).toHaveLength(1);
+    expect(await countRows(db, "message_log")).toBe(2);
+  });
+
+  it("lets the tutor's own message in the same batch silence the chat", async () => {
+    const { socket, route, db } = await startRoute();
+    socket.open();
+    await route.whenIdle();
+
+    socket.offline(
+      waMessage({ id: "m11", content: textContent("hola") }),
+      waMessage({ id: "t11", content: textContent("te llamo yo"), fromMe: true }),
+    );
+    await route.whenIdle();
+
+    expect(socket.sent).toHaveLength(0);
+    const tutorRows = await db.query<{ kind: string }>("select kind from message_log where kind = 'tutor'");
+    expect(tutorRows.rows).toEqual([{ kind: "tutor" }]);
   });
 
   it("answers the unsupported reply when a family sends a photo", async () => {

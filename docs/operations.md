@@ -142,12 +142,15 @@ to be erased.
 
 Meta retries a webhook delivery for up to 7 days, so on `cloud-api` a failed
 send is repaired by the next delivery of the same message. A linked device
-delivers each message once and nothing resends it, so on `baileys` the
-assistant replays the deliveries that are stored but unfinished, oldest first,
-every time the link opens: each send waits up to 60 seconds for the link, and a
-message left unanswered because the link was down is answered when it returns
-within a day. Older unfinished deliveries are left alone, because the family
-has long since moved on.
+delivers each message once and nothing resends it, so on `baileys` a message
+that reached WhatsApp while the link was down is handled when the link returns
+(the device sends those late, and the assistant treats a late batch like a live
+one, the tutor's own messages in it first) and the assistant also replays the
+deliveries that are stored but unfinished, oldest first, every time the link
+opens: each send waits up to 60 seconds for the link, and a message left
+unanswered because the link was down is answered when it returns within a day.
+Older unfinished deliveries are left alone, because the family has long since
+moved on.
 
 ## The teacher's daily loop
 

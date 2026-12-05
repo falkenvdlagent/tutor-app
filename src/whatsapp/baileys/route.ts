@@ -322,9 +322,21 @@ export class BaileysRoute {
   };
 
   private async onUpsert(payload: UpsertPayload): Promise<void> {
-    // History sync and appends are not new messages: only a notify answers.
-    if (payload.type !== "notify") return;
-    for (const message of payload.messages) {
+    // Baileys marks a message that reached WhatsApp while this device was
+    // disconnected as an append, the same type it uses for anything it did not
+    // take live. A family who wrote during a restart, deploy or drop must still
+    // be answered, and the mapping drops what is more than a day old.
+    if (payload.type !== "notify" && payload.type !== "append") return;
+
+    // The tutor's own messages in the batch go first, so a chat they answered
+    // by hand during the gap stays quiet for the family's messages after it.
+    const tutorTyped = (message: import("baileys").WAMessage): boolean => message.key?.fromMe === true;
+    const ordered = [
+      ...payload.messages.filter((message) => tutorTyped(message)),
+      ...payload.messages.filter((message) => !tutorTyped(message)),
+    ];
+
+    for (const message of ordered) {
       try {
         await this.handleMessage(message);
       } catch {
