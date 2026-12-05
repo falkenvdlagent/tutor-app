@@ -82,6 +82,51 @@ export async function hadInboundSince(db: Database, phone: string, since: Date):
 }
 
 /**
+ * The tutor typing by hand in a family's chat. A kind of its own with no text,
+ * so the chat log shows that the assistant went quiet there without keeping
+ * what the tutor wrote. The row carries the time WhatsApp says the tutor sent
+ * it: a message that arrives late in a batch must give the chat its twelve
+ * hours from when it was sent, not from when the link came back.
+ */
+export async function recordTutorMessage(db: Database, message: {
+  phone: string;
+  parentId: string | null;
+  whatsappMessageId: string;
+  sentAt: Date | null;
+}): Promise<void> {
+  await db.query(
+    `insert into message_log (id, parent_id, direction, contact_phone, whatsapp_message_id, kind, text, created_at)
+     values ($1, $2, 'in', $3, $4, 'tutor', null, coalesce($5, now()))
+     on conflict (whatsapp_message_id) where whatsapp_message_id is not null do nothing`,
+    [randomUUID(), message.parentId, message.phone, message.whatsappMessageId, message.sentAt],
+  );
+}
+
+/**
+ * True while the assistant is giving the tutor's own messages the floor, judged
+ * as of the moment the family wrote: a message that waited in a late batch is
+ * answered or left alone by when it was sent, not when the batch arrived. Both
+ * sides use WhatsApp's time: each tutor row carries when the tutor sent it and
+ * the wanted time is when the family wrote, each falling back to the local clock
+ * when the message has none, so a late message never stretches the window from
+ * the link's return.
+ */
+export async function hadTutorMessageWithin(
+  db: Database,
+  phone: string,
+  hours: number,
+  wantedAt: Date,
+): Promise<boolean> {
+  const result = await db.query<{ present: number }>(
+    `select 1 as present from message_log
+      where contact_phone = $1 and kind = 'tutor' and created_at >= $3::timestamptz - make_interval(hours => $2)
+      limit 1`,
+    [phone, hours, wantedAt],
+  );
+  return result.rows.length > 0;
+}
+
+/**
  * Drops delivery ids older than Meta's retry window. A delivery older than
  * that is never retried, so forgetting it cannot produce a second reply.
  */

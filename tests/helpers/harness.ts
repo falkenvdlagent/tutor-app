@@ -26,6 +26,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     ],
     teacherPhones: [TEACHER_ONE, TEACHER_TWO],
     allowedTestNumbers: [PARENT_PHONE, OTHER_PARENT_PHONE],
+    chats: { numbers: [] },
     leaveChoiceDays: 30,
     privacyNoticeVersion: "aviso-de-prueba-1",
     privacyNotice: "Aviso de privacidad inventado para las pruebas.",

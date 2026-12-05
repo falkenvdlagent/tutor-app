@@ -4,7 +4,7 @@ import type { Settings } from "./settings.js";
 import type { WhatsAppSender } from "./whatsapp/sender.js";
 import { verifySignature } from "./whatsapp/signature.js";
 import { parseInbound } from "./whatsapp/inbound.js";
-import { beginInbound, completeInbound } from "./data/messages.js";
+import { deliverInbound } from "./whatsapp/delivery.js";
 import { handleInbound, type EngineDeps, type SafeLogger } from "./conversation/engine.js";
 
 export interface WebhookCredentials {
@@ -16,7 +16,13 @@ export interface BuildAppOptions {
   db: Database;
   settings: Settings;
   sender: WhatsAppSender;
-  credentials: WebhookCredentials;
+  /**
+   * Only the Cloud API route has a webhook. The linked-device route dials out,
+   * so it starts without these values and without the /webhook routes.
+   */
+  credentials?: WebhookCredentials;
+  /** Asked by /healthz; the linked-device route reports a dead link here. */
+  health?: () => { ok: boolean; reason?: string };
   /** Injected in tests to capture log output without a log server. */
   logger?: SafeLogger;
   logLevel?: string;
@@ -95,11 +101,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     reply.code(status).send({ error: status === 500 ? "internal error" : error.name });
   });
 
-  app.get("/healthz", async () => ({ status: "ok" }));
+  app.get("/healthz", async (_request, reply) => {
+    const health = options.health?.() ?? { ok: true };
+    if (!health.ok) {
+      reply.code(503).send({ status: "unavailable", reason: health.reason ?? "unavailable" });
+      return;
+    }
+    reply.send({ status: "ok" });
+  });
+
+  const credentials = options.credentials;
+  if (!credentials) {
+    // The linked-device route needs no inbound address at all.
+    return app;
+  }
 
   app.get("/webhook", async (request, reply) => {
     const query = request.query as Record<string, string | undefined>;
-    if (query["hub.mode"] !== "subscribe" || query["hub.verify_token"] !== options.credentials.verifyToken) {
+    if (query["hub.mode"] !== "subscribe" || query["hub.verify_token"] !== credentials.verifyToken) {
       reply.code(403).send({ error: "verification failed" });
       return;
     }
@@ -111,7 +130,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     const signature = request.headers["x-hub-signature-256"];
     const header = Array.isArray(signature) ? signature[0] : signature;
 
-    if (!verifySignature(rawBody, header, options.credentials.appSecret)) {
+    if (!verifySignature(rawBody, header, credentials.appSecret)) {
       logger.warn({ event: "webhook_signature_rejected" }, "rejected a webhook request with a bad signature");
       reply.code(403).send({ error: "invalid signature" });
       return;
@@ -132,22 +151,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         continue;
       }
 
-      const delivery = await beginInbound(options.db, {
-        whatsappMessageId: event.whatsappMessageId,
-        phone: event.from,
-        kind: event.kind,
-        text: event.text,
-      });
-      if (delivery === "duplicate") {
-        logger.info({ event: "duplicate_delivery" }, "ignored a message already answered");
-        continue;
-      }
-      if (delivery === "retry") {
-        logger.info({ event: "delivery_retried" }, "retrying a delivery that was not finished");
-      }
-
-      await handleInbound(deps, event);
-      await completeInbound(options.db, event.whatsappMessageId);
+      await deliverInbound(options.db, event, (inbound) => handleInbound(deps, inbound), logger);
     }
 
     reply.code(200).send({ received: events.length });
