@@ -261,12 +261,13 @@ describe("the linked-device route", () => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     socket.offline(
       waMessage({ id: "t12", content: textContent("te llamo yo"), fromMe: true, timestamp: nowSeconds - 13 * 3600 }),
+      // Half an hour after the tutor wrote: inside the twelve hours, so stored and not answered.
       waMessage({ id: "m12", content: textContent("horarios"), timestamp: nowSeconds - 12 * 3600 - 1800 }),
+      // Long after the tutor's last word: the window is over and the family gets an answer.
+      waMessage({ id: "m13", content: textContent("horarios"), timestamp: nowSeconds - 30 * 60 }),
     );
     await route.whenIdle();
 
-    // The tutor wrote thirteen hours before the batch arrived, so the twelve
-    // hours are over and the family is answered.
     expect(await textsSent(socket)).toHaveLength(1);
   });
 

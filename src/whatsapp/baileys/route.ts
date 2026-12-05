@@ -420,7 +420,11 @@ export class BaileysRoute {
   }
 
   private async deliver(event: InboundEvent): Promise<void> {
-    if (await hadTutorMessageWithin(this.options.db, event.from, TUTOR_QUIET_HOURS)) {
+    // The window is measured as of when the family wrote, so a message that
+    // waited in a late batch is judged by its own time, not the batch's.
+    const wroteSeconds = Number(event.timestamp);
+    const wroteAt = Number.isFinite(wroteSeconds) && wroteSeconds > 0 ? new Date(wroteSeconds * 1000) : this.now();
+    if (await hadTutorMessageWithin(this.options.db, event.from, TUTOR_QUIET_HOURS, wroteAt)) {
       // Stored as the chat log, never answered: the tutor is talking to them.
       await deliverInbound(this.options.db, event, async () => undefined, this.options.logger);
       return;
