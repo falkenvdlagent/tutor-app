@@ -253,6 +253,23 @@ describe("the linked-device route", () => {
     expect(lines).not.toContain("delivery_retried");
   });
 
+  it("measures the tutor's quiet window from when they wrote, not from the batch's arrival", async () => {
+    const { socket, route } = await startRoute();
+    socket.open();
+    await route.whenIdle();
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    socket.offline(
+      waMessage({ id: "t12", content: textContent("te llamo yo"), fromMe: true, timestamp: nowSeconds - 13 * 3600 }),
+      waMessage({ id: "m12", content: textContent("horarios"), timestamp: nowSeconds - 12 * 3600 - 1800 }),
+    );
+    await route.whenIdle();
+
+    // The tutor wrote thirteen hours before the batch arrived, so the twelve
+    // hours are over and the family is answered.
+    expect(await textsSent(socket)).toHaveLength(1);
+  });
+
   it("wipes the session and reports unhealthy when WhatsApp logs the device out", async () => {
     const { socket, route, authDir } = await startRoute();
     await writeFile(join(authDir, "creds.json"), "{}");

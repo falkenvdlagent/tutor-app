@@ -84,25 +84,29 @@ export async function hadInboundSince(db: Database, phone: string, since: Date):
 /**
  * The tutor typing by hand in a family's chat. A kind of its own with no text,
  * so the chat log shows that the assistant went quiet there without keeping
- * what the tutor wrote.
+ * what the tutor wrote. The row carries the time WhatsApp says the tutor sent
+ * it: a message that arrives late in a batch must give the chat its twelve
+ * hours from when it was sent, not from when the link came back.
  */
 export async function recordTutorMessage(db: Database, message: {
   phone: string;
   parentId: string | null;
   whatsappMessageId: string;
+  sentAt: Date | null;
 }): Promise<void> {
   await db.query(
-    `insert into message_log (id, parent_id, direction, contact_phone, whatsapp_message_id, kind, text)
-     values ($1, $2, 'in', $3, $4, 'tutor', null)
+    `insert into message_log (id, parent_id, direction, contact_phone, whatsapp_message_id, kind, text, created_at)
+     values ($1, $2, 'in', $3, $4, 'tutor', null, coalesce($5, now()))
      on conflict (whatsapp_message_id) where whatsapp_message_id is not null do nothing`,
-    [randomUUID(), message.parentId, message.phone, message.whatsappMessageId],
+    [randomUUID(), message.parentId, message.phone, message.whatsappMessageId, message.sentAt],
   );
 }
 
 /**
  * True while the assistant is giving the tutor's own messages the floor. The
- * cutoff is the database's clock, the same clock that stamped the row, so the
- * window is measurable after the fact.
+ * cutoff is the database's clock, the same clock the rest of the log uses, and
+ * each tutor row carries the moment the tutor sent it, so a message that
+ * arrived late does not stretch the window from the link's return.
  */
 export async function hadTutorMessageWithin(db: Database, phone: string, hours: number): Promise<boolean> {
   const result = await db.query<{ present: number }>(

@@ -9,7 +9,7 @@ import { deliverInbound, unfinishedInbound } from "../delivery.js";
 import { findParentByPhone } from "../../data/parents.js";
 import { hadTutorMessageWithin, recordTutorMessage } from "../../data/messages.js";
 import { es } from "../../i18n/es.js";
-import { isIgnoredJid, mapInbound, messageText, phoneForChat } from "./inbound.js";
+import { isIgnoredJid, mapInbound, messageText, phoneForChat, epochSeconds } from "./inbound.js";
 import { openBaileysSocket, type BaileysSocket, type ConnectionUpdate, type UpsertPayload } from "./socket.js";
 import { wipeSession } from "./auth-state.js";
 
@@ -322,10 +322,11 @@ export class BaileysRoute {
   };
 
   private async onUpsert(payload: UpsertPayload): Promise<void> {
-    // Baileys marks a message that reached WhatsApp while this device was
+    // Baileys hands over a message that reached WhatsApp while this device was
     // disconnected as an append, the same type it uses for anything it did not
     // take live. A family who wrote during a restart, deploy or drop must still
-    // be answered, and the mapping drops what is more than a day old.
+    // be answered; the mapping leaves anything more than a day old alone. Tutor
+    // messages never pass through that mapping, so they keep their own time.
     if (payload.type !== "notify" && payload.type !== "append") return;
 
     // The tutor's own messages in the batch go first, so a chat they answered
@@ -408,10 +409,12 @@ export class BaileysRoute {
     if (!servesChat(this.options.settings, phone)) return;
 
     const parent = await findParentByPhone(this.options.db, phone);
+    const sentSeconds = epochSeconds(message.messageTimestamp);
     await recordTutorMessage(this.options.db, {
       phone,
       parentId: parent?.id ?? null,
       whatsappMessageId: id,
+      sentAt: sentSeconds === null ? null : new Date(sentSeconds * 1000),
     });
     this.options.logger.info({ event: "tutor_quiet_window_started" }, "left a chat to the tutor after they wrote in it");
   }

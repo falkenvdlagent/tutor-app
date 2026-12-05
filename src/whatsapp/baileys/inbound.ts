@@ -51,7 +51,7 @@ export async function phoneForChat(
   return null;
 }
 
-function epochSeconds(timestamp: WAMessage["messageTimestamp"]): number | null {
+export function epochSeconds(timestamp: WAMessage["messageTimestamp"]): number | null {
   if (timestamp === null || timestamp === undefined) return null;
   if (typeof timestamp === "number") return timestamp;
   if (typeof timestamp === "string") return Number(timestamp);
@@ -80,10 +80,11 @@ export function messageText(message: WAMessage): { type: string; text: string | 
 }
 
 /**
- * One Baileys message as the engine's event, or why it is left alone. Only a
- * notify upsert reaches here; a reaction, an edit or a deletion is dropped
- * silently, while a photo, a voice note or anything else the assistant cannot
- * read becomes "unsupported" so the family still gets an answer.
+ * One Baileys message as the engine's event, or why it is left alone. A live
+ * message and a late one from a batch both reach here; a reaction, an edit or a
+ * deletion is dropped silently, while a photo, a voice note or anything else
+ * the assistant cannot read becomes "unsupported" so the family still gets an
+ * answer.
  */
 export async function mapInbound(
   message: WAMessage,
