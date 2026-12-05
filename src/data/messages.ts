@@ -105,9 +105,11 @@ export async function recordTutorMessage(db: Database, message: {
 /**
  * True while the assistant is giving the tutor's own messages the floor, judged
  * as of the moment the family wrote: a message that waited in a late batch is
- * answered or left alone by when it was sent, not when the batch arrived. The
- * cutoff is the database's clock, and each tutor row carries the time the tutor
- * sent it, so a late message never stretches the window from the link's return.
+ * answered or left alone by when it was sent, not when the batch arrived. Both
+ * sides use WhatsApp's time: each tutor row carries when the tutor sent it and
+ * the wanted time is when the family wrote, each falling back to the local clock
+ * when the message has none, so a late message never stretches the window from
+ * the link's return.
  */
 export async function hadTutorMessageWithin(
   db: Database,
